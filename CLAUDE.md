@@ -249,6 +249,11 @@ delete `build-3ds/host-zmusic` / `build-3ds/host-gzdoom` to redo it.
 SDL2DIR=$HOME/.local/sdl2-host CXXFLAGS="-include cstdint" ./platform/3ds/build.sh hardware-hybrid
 ```
 
+On Windows the same commands run from devkitPro's MSYS2 shell or from Git Bash (build.sh moves
+itself into devkitPro's bash) with no extras: Python 3 and ffmpeg come from the Windows PATH,
+the host tools get `-include cstdint` and the fetched SDL2 headers by themselves. What it
+copes with and why: `platform/3ds/README.md`, "Windows". A first build there takes the best part of an hour (CMake's dependency scan is slow).
+
 The contract tests (`platform/3ds/tests/test_*.py`) assert strings in the source: when
 one fails after a deliberate change, update the test in the same commit.
 

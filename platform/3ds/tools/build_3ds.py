@@ -43,6 +43,17 @@ TITLE = "Legend of Doom 3DS - build assistant"
 CREDENTIALS_H = os.path.join(ROOT, "src", "common", "platform", "3ds", "ftp_credentials_3ds.h")
 APP_PATHS_H = os.path.join(ROOT, "src", "common", "platform", "3ds", "app_paths_3ds.h")
 
+
+def shell_tool(name):
+    """On Windows a bare "bash" starts WSL's (System32 is searched before PATH): take the
+    MSYS2 / Git Bash one that PATH names."""
+    return (shutil.which(name) or name) if os.name == "nt" else name
+
+
+def shell_path(path):
+    """Forward slashes on Windows: build.sh finds the repository from its own path."""
+    return path.replace("\\", "/") if os.name == "nt" else path
+
 RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
@@ -216,7 +227,7 @@ def save_last_ip(ip):
 def build_version(env):
     """The version build.sh will bake in (platform/3ds/tools/version.sh)."""
     try:
-        proc = subprocess.run(["sh", VERSION_SH], env=env, capture_output=True, text=True)
+        proc = subprocess.run([shell_tool("sh"), shell_path(VERSION_SH)], env=env, capture_output=True, text=True)
         return proc.stdout.strip()
     except OSError:
         return ""
@@ -375,7 +386,7 @@ def run_build(debug=True, send_ftp=False, ftp_host="", ftp_port=5000, clean=Fals
 
     env = os.environ.copy()
     devkitpro = env.setdefault("DEVKITPRO", "/opt/devkitpro")
-    env.setdefault("DEVKITARM", os.path.join(devkitpro, "devkitARM"))
+    env.setdefault("DEVKITARM", devkitpro.rstrip("/") + "/devkitARM")
     env["LOD3DS_DEBUG_TOOLS"] = "1" if debug else "0"
     env["LOD3DS_JOBS"] = str(jobs)
     version = build_version(env)
@@ -383,8 +394,8 @@ def run_build(debug=True, send_ftp=False, ftp_host="", ftp_port=5000, clean=Fals
 
     steps = []
     if clean:
-        steps.append(("Cleaning (build-3ds/game)", ["rm", "-rf", GAME_DIR]))
-    steps.append(("Building the CIA", ["bash", BUILD_SH, profile]))
+        steps.append(("Cleaning (build-3ds/game)", [shell_tool("rm"), "-rf", GAME_DIR]))
+    steps.append(("Building the CIA", [shell_tool("bash"), shell_path(BUILD_SH), profile]))
 
     for n, (label, cmd) in enumerate(steps, 1):
         cmd = [c() if callable(c) else c for c in cmd] if not dry_run else \
