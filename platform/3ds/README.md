@@ -7,7 +7,7 @@ The published stable release is [v1.0](https://github.com/EstebanPdN/legend-of-d
 - devkitPro/devkitARM, libctru and the devkitPro 3DS CMake toolchain.
 - CMake, Python 3, Git, cURL, UnZip and a native C/C++ toolchain.
 - SDL2 development files for the native host tools (`libsdl2-dev` in Linux CI).
-- `makerom` and `bannertool` for CIA packaging. Pinned Linux x86_64 binaries are downloaded when needed. On macOS, supply native tools; `makerom-macos` and `bannertool-macos` are detected in the tools directory. On Windows (MSYS2/Git Bash), makerom is the fixed build that `tools/fetch-makerom.sh` downloads once (devkitPro's `makerom.exe` 0.19.0 drops the title version's minor number, 3DSGuy/Project_CTR#169) and bannertool is devkitPro's `bannertool.exe`.
+- `makerom` and `bannertool` for CIA packaging. Pinned Linux x86_64 binaries are downloaded when needed. On macOS, supply native tools; `makerom-macos` and `bannertool-macos` are detected in the tools directory. On Windows (MSYS2/Git Bash), makerom is the fixed build that `tools/fetch-makerom.sh` downloads once (devkitPro's `makerom.exe` 0.19.0 drops the title version's minor number, 3DSGuy/Project_CTR#169) and bannertool is devkitPro's `bannertool.exe`. The CIA's title version (shown by FBI and the HOME Menu) is the build's `X.Y.Z` without its `-dev`/`+hash` suffix, passed as makerom's `-major/-minor/-micro` (micro clamped to 15, 0.0.0 when the version does not parse); the updater compares the port's version string, never the title version.
 
 ### Windows
 

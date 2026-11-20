@@ -836,6 +836,22 @@ case "$(uname -s)" in
     ;;
 esac
 
+# The CIA's title version (what FBI and the HOME Menu show) is our X.Y.Z, without the
+# -dev/+hash suffix; makerom's -major/-minor/-micro win over the RSF's RemasterVersion.
+# makerom allows major/minor 0-63 and micro 0-15: a larger micro is clamped to 15, and a
+# version that does not parse (or fit) gives 0.0.0. The updater compares
+# LOD3DS_PORT_VERSION, never the title version, and AM installs a lower title version
+# over a higher one, so going down from the old 1.0.0 CIAs is harmless.
+TITLE_VERSION="${VERSION%%[-+]*}"
+if [[ "${TITLE_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] &&
+   (( 10#${BASH_REMATCH[1]} <= 63 && 10#${BASH_REMATCH[2]} <= 63 )); then
+  TITLE_MAJOR=$((10#${BASH_REMATCH[1]}))
+  TITLE_MINOR=$((10#${BASH_REMATCH[2]}))
+  TITLE_MICRO=$((10#${BASH_REMATCH[3]} > 15 ? 15 : 10#${BASH_REMATCH[3]}))
+else
+  TITLE_MAJOR=0 TITLE_MINOR=0 TITLE_MICRO=0
+fi
+
 CIA="${DIST}/${ARTIFACT_STEM}.cia"
 cmake -E rm -f "${CIA}"
 if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && -n "${MAKEROM_PATH}" && -n "${BANNERTOOL_PATH}" ]]; then
@@ -858,6 +874,7 @@ if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && -n "${MAKEROM_PATH}" && -n "${BANNERTOOL
     -DAPP_ROMFS="${CIA_ROMFS}" \
     -rsf "${ROOT}/platform/3ds/cia/legend-of-doom-3ds.rsf" \
     -target t -exefslogo \
+    -major "${TITLE_MAJOR}" -minor "${TITLE_MINOR}" -micro "${TITLE_MICRO}" \
     -elf "${GAME_BUILD}/gzdoom.elf" \
     -icon "${SMDH}" \
     -banner "${GAME_BUILD}/legend-of-doom-3ds.bnr"
