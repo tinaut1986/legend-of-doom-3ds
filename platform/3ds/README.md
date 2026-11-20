@@ -7,7 +7,19 @@ The published stable release is [v1.0](https://github.com/EstebanPdN/legend-of-d
 - devkitPro/devkitARM, libctru and the devkitPro 3DS CMake toolchain.
 - CMake, Python 3, Git, cURL, UnZip and a native C/C++ toolchain.
 - SDL2 development files for the native host tools (`libsdl2-dev` in Linux CI).
-- `makerom` and `bannertool` for CIA packaging. Pinned Linux x86_64 binaries are downloaded when needed. On macOS, supply native tools; `makerom-macos` and `bannertool-macos` are detected in the tools directory.
+- `makerom` and `bannertool` for CIA packaging. Pinned Linux x86_64 binaries are downloaded when needed. On macOS, supply native tools; `makerom-macos` and `bannertool-macos` are detected in the tools directory. On Windows (MSYS2/Git Bash), makerom is the fixed build that `tools/fetch-makerom.sh` downloads once (devkitPro's `makerom.exe` 0.19.0 drops the title version's minor number, 3DSGuy/Project_CTR#169) and bannertool is devkitPro's `bannertool.exe`.
+
+### Windows
+
+`./build_3ds.sh` and `./platform/3ds/build.sh` run from devkitPro's MSYS2 shell or from Git Bash (which hands the build to devkitPro's MSYS2 bash, `C:\devkitPro\msys2\usr\bin\bash.exe`, or `LOD3DS_DKP_BASH`). Nothing beyond devkitPro is installed into MSYS2; [tools/windows-host.sh](tools/windows-host.sh) finds the rest:
+
+- **Python 3** from Windows (`py -3`, or the `python3`/`python` on the Windows PATH; `LOD3DS_PYTHON` names one), wrapped as `python3` in `build-3ds/host-bin/`. MSYS2 has none of its own.
+- **ffmpeg** on the Windows PATH (`winget install Gyan.FFmpeg.Essentials`), for the music; `LOD3DS_FULL_MUSIC=1` does without it.
+- The host tools (ZMusic, `re2c`, `lemon`, `zipdir`) are built with MSYS2's own GCC and CMake (`-include cstdint` added for GCC 15). MSYS2 has no SDL2 development files, so GZDoom's configure gets the fetched SDL2 headers as a stand-in: none of those tools uses SDL. `SDL2DIR` still names a real one.
+- No `unzip` or `patch` in MSYS2: Freedoom is unpacked with `cmake -E tar` and the updater's patches go through `git apply`.
+- The 3DS configures use CMake's own dependency scanner (`CMAKE_DEPENDS_USE_COMPILER=OFF`): devkitARM's GCC writes `C:/` paths into its dependency files, which MSYS2's make cannot read on the next build.
+- `.gitattributes` keeps `*.sh` and `*.patch` LF under `core.autocrlf=true`, and the dependencies are cloned with `core.autocrlf=false`: CRLF patches do not apply. A checkout made before that gets LF copies once the files are deleted and checked out again (`rm platform/3ds/patches/*.patch && git checkout -- platform/3ds/patches`, the same for the `.sh` files), and its `build-3ds/_deps` must be deleted.
+- The build folder must have no space in its path (the updater's curl build); `LOD3DS_BUILD_ROOT` moves it.
 
 Dependency revisions and checksums are pinned in [dependencies.sh](dependencies.sh). The scripts fetch SDL2, ZMusic, minimp3, OpenAL Soft/NDSP, NovaGL, Freedoom and Legend of Doom, then apply the 3DS patches. Updater dependencies are described in [update-dependencies/README.md](update-dependencies/README.md).
 

@@ -27,3 +27,8 @@ language.*	text
 *.dat		binary
 *.ico		binary
 *.patch		whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+
+# Windows checkouts (core.autocrlf=true) would get CRLF: git apply then rejects the patches
+# against the LF dependency checkouts, and bash scripts are safest with LF.
+*.patch		text eol=lf
+*.sh		text eol=lf
