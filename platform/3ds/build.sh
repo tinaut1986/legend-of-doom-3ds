@@ -739,6 +739,23 @@ if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && ( -z "${MAKEROM_PATH}" || -z "${BANNERTO
   MAKEROM_PATH="$(resolve_tool "${MAKEROM:-}" makerom || true)"
   BANNERTOOL_PATH="$(resolve_tool "${BANNERTOOL:-}" bannertool || true)"
 fi
+# On Windows, devkitPro's makerom.exe 0.19.0 drops the title version's minor number
+# (3DSGuy/Project_CTR#169), so package with the fixed build tools/fetch-makerom.sh
+# fetches (never fall back to devkitPro's), and with devkitPro's bannertool.exe.
+# MAKEROM and BANNERTOOL still win.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && -z "${MAKEROM:-}" ]]; then
+      MAKEROM_PATH="$(sh "${ROOT}/tools/fetch-makerom.sh")" || {
+        printf 'Cannot get the fixed makerom (tools/fetch-makerom.sh); set MAKEROM.\n' >&2
+        exit 1
+      }
+    fi
+    if [[ -z "${BANNERTOOL:-}" && -x "${DEVKITPRO}/tools/bin/bannertool.exe" ]]; then
+      BANNERTOOL_PATH="${DEVKITPRO}/tools/bin/bannertool.exe"
+    fi
+    ;;
+esac
 
 CIA="${DIST}/${ARTIFACT_STEM}.cia"
 cmake -E rm -f "${CIA}"
