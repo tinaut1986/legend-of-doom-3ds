@@ -10,7 +10,7 @@
 > conversion of the original *The Legend of Zelda* by DeTwelve Games. It has its own versions
 > and releases, and installs as its own app next to the original port.
 
-**[v0.2.4 is the latest stable release](https://github.com/tinaut1986/legend-of-doom-3ds/releases/tag/v0.2.4)**, for **New Nintendo 3DS, New 3DS XL and New 2DS XL**. **[v0.3.0 (beta)](https://github.com/tinaut1986/legend-of-doom-3ds/releases/tag/v0.3.0)** also runs on the **Old Nintendo 3DS / 2DS** (see [docs/PLAN.md](docs/PLAN.md)).
+**[v0.3.1 is the latest stable release](https://github.com/tinaut1986/legend-of-doom-3ds/releases/tag/v0.3.1)**, for **every Nintendo 3DS and 2DS**, New and Old (New 3DS, New 3DS XL, New 2DS XL, 3DS, 3DS XL and 2DS).
 
 The port uses GZDoom 4.7.1 and Freedoom: Phase 2. No NES ROM or commercial Doom IWAD is required.
 
@@ -29,14 +29,14 @@ Release notes: [docs/release-notes](docs/release-notes/). Roadmap and open work:
 
 Download the CIA from [GitHub Releases](https://github.com/tinaut1986/legend-of-doom-3ds/releases/latest).
 
-| v0.2.0 download | Use |
+| v0.3.1 download | Use |
 |---|---|
-| [CIA](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.2.0/legend-of-doom-3ds-v0.2.0.cia) | Install with FBI. Includes the matching game and engine data. |
-| [Build manifest](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.2.0/BUILD-MANIFEST.txt) / [SHA-256 checksums](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.2.0/SHA256SUMS.txt) | Build identity, component revisions and file verification. |
+| [CIA](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.3.1/legend-of-doom-3ds-v0.3.1.cia) | Install with FBI. Includes the matching game and engine data. |
+| [Build manifest](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.3.1/BUILD-MANIFEST.txt) / [SHA-256 checksums](https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.3.1/SHA256SUMS.txt) | Build identity, component revisions and file verification. |
 
 Install the CIA with FBI, or open **Remote Install → Scan QR Code** and scan:
 
-<img src="https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.2.0/QR-v0.2.0.png" width="220" alt="FBI installation QR code for Legend of Doom 3DS v0.2.0" />
+<img src="https://github.com/tinaut1986/legend-of-doom-3ds/releases/download/v0.3.1/QR-v0.3.1.png" width="220" alt="FBI installation QR code for Legend of Doom 3DS v0.3.1" />
 
 The app uses title ID `0x5A2D1`, so it does not replace the original port. Configuration, saves and diagnostic files are stored under `sdmc:/3ds/Legend of Doom 3DS/`.
 
