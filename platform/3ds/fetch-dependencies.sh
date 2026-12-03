@@ -58,7 +58,8 @@ checkout_pinned() {
   local created=0
 
   if [[ ! -d "${destination}/.git" ]]; then
-    git clone --filter=blob:none --no-checkout "${url}" "${destination}"
+    # LF checkouts even under a Windows core.autocrlf=true: the patches are LF.
+    git clone -c core.autocrlf=false --filter=blob:none --no-checkout "${url}" "${destination}"
     created=1
   fi
 
@@ -109,14 +110,16 @@ checkout_pinned() {
   printf '%s\n' "${patch_fingerprint}" > "${patch_state}"
 }
 
-for program in git curl unzip awk; do
+for program in git curl awk; do
   require_program "${program}"
 done
 mkdir -p "${DEPS_ROOT}" "${DOWNLOADS}"
 
 checkout_pinned \
   "${LOD3DS_SDL2_URL}" "${LOD3DS_SDL2_REV}" \
-  "${DEPS_ROOT}/SDL2" "${ROOT}/platform/3ds/patches/sdl2-3ds-clean-exit.patch"
+  "${DEPS_ROOT}/SDL2" \
+  "${ROOT}/platform/3ds/patches/sdl2-3ds-clean-exit.patch" \
+  "${ROOT}/platform/3ds/patches/sdl2-3ds-bgr8-framebuffer.patch"
 checkout_pinned \
   "${LOD3DS_ZMUSIC_URL}" "${LOD3DS_ZMUSIC_REV}" \
   "${DEPS_ROOT}/ZMusic" \
@@ -167,7 +170,12 @@ FREEDOOM_ARCHIVE="${DOWNLOADS}/freedoom-${LOD3DS_FREEDOOM_VERSION}.zip"
 FREEDOOM_ROOT="${DEPS_ROOT}/freedoom-${LOD3DS_FREEDOOM_VERSION}"
 download_checked "${LOD3DS_FREEDOOM_URL}" "${LOD3DS_FREEDOOM_SHA256}" "${FREEDOOM_ARCHIVE}"
 mkdir -p "${FREEDOOM_ROOT}"
-unzip -q -o "${FREEDOOM_ARCHIVE}" -d "${FREEDOOM_ROOT}"
+# devkitPro's MSYS2 has no unzip; CMake's tar reads zip archives too.
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q -o "${FREEDOOM_ARCHIVE}" -d "${FREEDOOM_ROOT}"
+else
+  (cd "${FREEDOOM_ROOT}" && cmake -E tar xf "${FREEDOOM_ARCHIVE}")
+fi
 test -f "${FREEDOOM_ROOT}/freedoom-${LOD3DS_FREEDOOM_VERSION}/freedoom2.wad"
 
 printf 'Pinned dependencies are ready under:\n  %s\n' "${DEPS_ROOT}"

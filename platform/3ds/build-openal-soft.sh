@@ -55,7 +55,8 @@ lod3ds_checkout_openal() {
   local created=0
 
   if [[ ! -d "${LOD3DS_OPENAL_CHECKOUT}/.git" ]]; then
-    git clone --filter=blob:none --no-checkout \
+    # LF checkout even under a Windows core.autocrlf=true: the patches are LF.
+    git clone -c core.autocrlf=false --filter=blob:none --no-checkout \
       "${LOD3DS_OPENAL_URL}" "${LOD3DS_OPENAL_CHECKOUT}"
     created=1
   fi
@@ -133,6 +134,7 @@ lod3ds_checkout_openal
 
 cmake -S "${LOD3DS_OPENAL_CHECKOUT}" -B "${LOD3DS_OPENAL_BUILD_DIR}" \
   -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+  ${LOD3DS_CMAKE_DEPENDS_ARG:+"${LOD3DS_CMAKE_DEPENDS_ARG}"} \
   -DCMAKE_INSTALL_PREFIX="${LOD3DS_OPENAL_PREFIX}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DPLATFORM=3ds \

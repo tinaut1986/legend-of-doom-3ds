@@ -192,6 +192,8 @@ git push -u origin release/v0.1.1
 git push origin --delete release/v0.1.0
 ```
 
+**Discord**: every run of `.github/workflows/build-release.yml` announces the version on the Discord server (Tinaut's 3DS Ports): a stable in #announcements, pinging the project's role, a beta in #beta-testing, with `docs/release-notes/<tag>.md` as the text (one more reason to write it before the tag). Don't post it by hand. It needs the repo secrets `DISCORD_WEBHOOK_RELEASE` and `DISCORD_WEBHOOK_BETA` (without them the step is skipped); a re-run of the workflow posts again.
+
 ## Game data and legal
 
 - Never commit, package or upload a commercial Doom IWAD, a NES ROM, a save, or any
@@ -208,7 +210,8 @@ git push origin --delete release/v0.1.0
 
 Toolchain in `/opt/devkitpro` (devkitARM, libctru, 3DS CMake). The build fetches and
 patches its dependencies into `build-3ds/` (see `platform/3ds/README.md`); `makerom`
-and `bannertool` are taken from `PATH`/`LOD3DS_TOOLS_ROOT` or downloaded pinned.
+and `bannertool` are taken from `PATH`/`LOD3DS_TOOLS_ROOT` or downloaded pinned; on Windows,
+makerom is the fixed build from `tools/fetch-makerom.sh` and bannertool devkitPro's.
 
 ```sh
 export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
@@ -245,6 +248,11 @@ delete `build-3ds/host-zmusic` / `build-3ds/host-gzdoom` to redo it.
 ```sh
 SDL2DIR=$HOME/.local/sdl2-host CXXFLAGS="-include cstdint" ./platform/3ds/build.sh hardware-hybrid
 ```
+
+On Windows the same commands run from devkitPro's MSYS2 shell or from Git Bash (build.sh moves
+itself into devkitPro's bash) with no extras: Python 3 and ffmpeg come from the Windows PATH,
+the host tools get `-include cstdint` and the fetched SDL2 headers by themselves. What it
+copes with and why: `platform/3ds/README.md`, "Windows". A first build there takes the best part of an hour (CMake's dependency scan is slow).
 
 The contract tests (`platform/3ds/tests/test_*.py`) assert strings in the source: when
 one fails after a deliberate change, update the test in the same commit.

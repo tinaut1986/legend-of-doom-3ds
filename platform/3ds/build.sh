@@ -2,6 +2,45 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tools/windows-host.sh
+source "${ROOT}/platform/3ds/tools/windows-host.sh"
+if lod3ds_is_windows; then
+  # Git Bash has no devkitPro environment (make and cmake would get no DEVKITPRO, DEVKITARM or
+  # /opt/devkitpro): run again in devkitPro's own MSYS2 bash, passing on the variables we read.
+  if [[ ! -d /opt/devkitpro ]]; then
+    DKP_BASH="${LOD3DS_DKP_BASH:-/c/devkitPro/msys2/usr/bin/bash.exe}"
+    if [[ ! -x "${DKP_BASH}" ]]; then
+      printf "devkitPro's MSYS2 bash not found at %s (set LOD3DS_DKP_BASH).\n" "${DKP_BASH}" >&2
+      exit 1
+    fi
+    PASS_ENV=()
+    while IFS= read -r name; do
+      PASS_ENV+=("${name}=${!name}")
+    done < <(compgen -e | grep -E '^(LOD3DS_|NOVAGL_)|^(MAKEROM|MAKEROM_FORK_URL|BANNERTOOL|SDL2DIR|CC|CXX|CFLAGS|CXXFLAGS)$' || true)
+    exec "${DKP_BASH}" -lc 'cd "$(cygpath -u "$1")" && shift && exec env "$@"' _ \
+      "$(cygpath -m "${ROOT}")" "${PASS_ENV[@]}" bash platform/3ds/build.sh "$@"
+  fi
+  # A Windows program in between (build_3ds.py's Python) hands these back as C:/devkitPro,
+  # which MSYS2's cmake does not take as an absolute path.
+  if [[ -n "${DEVKITPRO:-}" ]]; then DEVKITPRO="$(cygpath -u "${DEVKITPRO}")"; fi
+  if [[ -n "${DEVKITARM:-}" ]]; then DEVKITARM="$(cygpath -u "${DEVKITARM}")"; fi
+  # Windows' Python reads text in the ANSI code page unless told otherwise; the tools expect UTF-8.
+  export PYTHONUTF8=1
+  # devkitARM's GCC is a Windows program: the dependency files it writes name C:/ paths, which
+  # MSYS2's make reads as extra rule targets ("multiple target patterns") on the next build.
+  # CMake's own dependency scanner works for the 3DS configures (build-openal-soft.sh and
+  # build_update_deps.py read this too).
+  export LOD3DS_CMAKE_DEPENDS_ARG="-DCMAKE_DEPENDS_USE_COMPILER=OFF"
+  # Check here what Windows needs from outside MSYS2, not after half an hour of compiling.
+  if ! lod3ds_windows_python "${LOD3DS_BUILD_ROOT:-${ROOT}/build-3ds}/host-bin"; then
+    printf 'Python 3 not found: install it from python.org (or set LOD3DS_PYTHON to python.exe).\n' >&2
+    exit 1
+  fi
+  if [[ "${LOD3DS_FULL_MUSIC:-0}" != "1" ]] && ! lod3ds_windows_tool ffmpeg; then
+    printf 'ffmpeg not found on PATH or on the Windows PATH: install it (winget install Gyan.FFmpeg.Essentials) or set LOD3DS_FULL_MUSIC=1.\n' >&2
+    exit 1
+  fi
+fi
 python3 "${ROOT}/platform/3ds/tools/validate-patches.py"
 python3 "${ROOT}/platform/3ds/tools/validate-banner.py" "${ROOT}/platform/3ds/assets/banner.cgfx"
 python3 "${ROOT}/platform/3ds/tools/validate-banner-audio.py" "${ROOT}/platform/3ds/assets/banner.wav"
@@ -87,6 +126,26 @@ sha256_stream() {
 }
 
 source_tree_hash() {
+  if lod3ds_is_windows; then
+    # Two processes per file take minutes on Windows: hash the same stream in one Python.
+    python3 - "${ROOT}" <<'PY'
+import hashlib, os, subprocess, sys
+root = sys.argv[1]
+listing = subprocess.run(['git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                         check=True, capture_output=True).stdout
+total = hashlib.sha256()
+for path in sorted(p for p in listing.split(b'\0') if p):
+    total.update(path + b'\0')
+    full = os.path.join(root, os.fsdecode(path))
+    if os.path.isfile(full):
+        with open(full, 'rb') as f:
+            total.update(hashlib.sha256(f.read()).hexdigest().encode() + b'\n')
+    else:
+        total.update(b'deleted\n')
+print(total.hexdigest())
+PY
+    return
+  fi
   (
     cd "${ROOT}"
     git ls-files -z --cached --others --exclude-standard | sort -z | \
@@ -153,7 +212,7 @@ prepare_linux_packaging_tools() {
   chmod +x "${TOOLS_CACHE}/bin/bannertool" "${TOOLS_CACHE}/bin/makerom"
 }
 
-for program in cmake git curl unzip awk; do
+for program in cmake git curl awk; do
   require_program "${program}"
 done
 case "${BUILD_PROFILE}" in
@@ -240,12 +299,27 @@ NOVAGL_SOURCE="${DEPS_ROOT}/NovaGL"
 MOD_SOURCE="${DEPS_ROOT}/legend-of-doom"
 FREEDOOM_SOURCE="${DEPS_ROOT}/freedoom-${LOD3DS_FREEDOOM_VERSION}/freedoom-${LOD3DS_FREEDOOM_VERSION}"
 
+HOST_ZMUSIC_ARGS=()
+HOST_GZDOOM_ARGS=()
+if lod3ds_is_windows; then
+  # devkitPro's MSYS2 GCC is 15, stricter than the pinned ZMusic (as on Linux, see CLAUDE.md).
+  if [[ -z "${CXXFLAGS:-}" ]]; then
+    HOST_ZMUSIC_ARGS+=("-DCMAKE_CXX_FLAGS=-include cstdint")
+  fi
+  # MSYS2 has no SDL2 development files, and GZDoom's configure insists on them although the
+  # host build only makes re2c, lemon, zipdir, arithchk and qnan, none of which uses SDL.
+  # Stand the fetched SDL2 headers in unless SDL2DIR names a real host SDL2.
+  if [[ -z "${SDL2DIR:-}" ]]; then
+    HOST_GZDOOM_ARGS+=("-DSDL2_INCLUDE_DIR=${SDL2_SOURCE}/include" "-DSDL2_LIBRARY=SDL2")
+  fi
+fi
 cmake -S "${ZMUSIC_SOURCE}" -B "${HOST_ZMUSIC_BUILD}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \
   -DDYN_FLUIDSYNTH=OFF \
   -DDYN_MPG123=OFF \
-  -DDYN_SNDFILE=OFF
+  -DDYN_SNDFILE=OFF \
+  ${HOST_ZMUSIC_ARGS[@]+"${HOST_ZMUSIC_ARGS[@]}"}
 cmake --build "${HOST_ZMUSIC_BUILD}" --target zmusic --parallel "${JOBS}"
 
 HOST_PKG_CONFIG_ARG=""
@@ -260,7 +334,8 @@ cmake -S "${ROOT}" -B "${HOST_GZDOOM_BUILD}" \
   -DNO_OPENMP=ON \
   -DZMUSIC_INCLUDE_DIR="${ZMUSIC_SOURCE}/include" \
   -DZMUSIC_LIBRARIES="${HOST_ZMUSIC_BUILD}/source/libzmusic.a" \
-  ${HOST_PKG_CONFIG_ARG:+"${HOST_PKG_CONFIG_ARG}"}
+  ${HOST_PKG_CONFIG_ARG:+"${HOST_PKG_CONFIG_ARG}"} \
+  ${HOST_GZDOOM_ARGS[@]+"${HOST_GZDOOM_ARGS[@]}"}
 cmake --build "${HOST_GZDOOM_BUILD}" --target re2c lemon zipdir --parallel "${JOBS}"
 
 if cmake --build "${HOST_GZDOOM_BUILD}" --target help | grep -Eq '(^|[[:space:]])arithchk($|[[:space:]])'; then
@@ -291,6 +366,7 @@ cmake \
 
 cmake -S "${SDL2_SOURCE}" -B "${SDL2_BUILD}" \
   -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+  ${LOD3DS_CMAKE_DEPENDS_ARG:+"${LOD3DS_CMAKE_DEPENDS_ARG}"} \
   -DCMAKE_INSTALL_PREFIX="${SDL2_PREFIX}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -303,6 +379,7 @@ cmake --install "${SDL2_BUILD}"
 
 cmake -S "${ZMUSIC_SOURCE}" -B "${ZMUSIC_BUILD}" \
   -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+  ${LOD3DS_CMAKE_DEPENDS_ARG:+"${LOD3DS_CMAKE_DEPENDS_ARG}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \
   -DDYN_FLUIDSYNTH=OFF \
@@ -314,6 +391,7 @@ cmake --build "${ZMUSIC_BUILD}" --target zmusiclite --parallel "${JOBS}"
 
 cmake -S "${NOVAGL_SOURCE}" -B "${NOVAGL_BUILD}" \
   -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+  ${LOD3DS_CMAKE_DEPENDS_ARG:+"${LOD3DS_CMAKE_DEPENDS_ARG}"} \
   -DCMAKE_INSTALL_PREFIX="${NOVAGL_PREFIX}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DGL2CITRO3D_BUILD_EXAMPLES=OFF \
@@ -365,6 +443,7 @@ fi
 cmake -S "${ROOT}" -B "${GAME_BUILD}" \
   -DLOD3DS_UPDATE_DEPS="${UPDATE_DEPS}" \
   -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+  ${LOD3DS_CMAKE_DEPENDS_ARG:+"${LOD3DS_CMAKE_DEPENDS_ARG}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DIMPORT_EXECUTABLES="${HOST_IMPORTS}" \
@@ -739,6 +818,39 @@ if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && ( -z "${MAKEROM_PATH}" || -z "${BANNERTO
   MAKEROM_PATH="$(resolve_tool "${MAKEROM:-}" makerom || true)"
   BANNERTOOL_PATH="$(resolve_tool "${BANNERTOOL:-}" bannertool || true)"
 fi
+# On Windows, devkitPro's makerom.exe 0.19.0 drops the title version's minor number
+# (3DSGuy/Project_CTR#169), so package with the fixed build tools/fetch-makerom.sh
+# fetches (never fall back to devkitPro's), and with devkitPro's bannertool.exe.
+# MAKEROM and BANNERTOOL still win.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && -z "${MAKEROM:-}" ]]; then
+      MAKEROM_PATH="$(sh "${ROOT}/tools/fetch-makerom.sh")" || {
+        printf 'Cannot get the fixed makerom (tools/fetch-makerom.sh); set MAKEROM.\n' >&2
+        exit 1
+      }
+    fi
+    if [[ -z "${BANNERTOOL:-}" && -x "${DEVKITPRO}/tools/bin/bannertool.exe" ]]; then
+      BANNERTOOL_PATH="${DEVKITPRO}/tools/bin/bannertool.exe"
+    fi
+    ;;
+esac
+
+# The CIA's title version (what FBI and the HOME Menu show) is our X.Y.Z, without the
+# -dev/+hash suffix; makerom's -major/-minor/-micro win over the RSF's RemasterVersion.
+# makerom allows major/minor 0-63 and micro 0-15: a larger micro is clamped to 15, and a
+# version that does not parse (or fit) gives 0.0.0. The updater compares
+# LOD3DS_PORT_VERSION, never the title version, and AM installs a lower title version
+# over a higher one, so going down from the old 1.0.0 CIAs is harmless.
+TITLE_VERSION="${VERSION%%[-+]*}"
+if [[ "${TITLE_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] &&
+   (( 10#${BASH_REMATCH[1]} <= 63 && 10#${BASH_REMATCH[2]} <= 63 )); then
+  TITLE_MAJOR=$((10#${BASH_REMATCH[1]}))
+  TITLE_MINOR=$((10#${BASH_REMATCH[2]}))
+  TITLE_MICRO=$((10#${BASH_REMATCH[3]} > 15 ? 15 : 10#${BASH_REMATCH[3]}))
+else
+  TITLE_MAJOR=0 TITLE_MINOR=0 TITLE_MICRO=0
+fi
 
 CIA="${DIST}/${ARTIFACT_STEM}.cia"
 cmake -E rm -f "${CIA}"
@@ -762,6 +874,7 @@ if [[ "${LOD3DS_SKIP_CIA:-0}" != "1" && -n "${MAKEROM_PATH}" && -n "${BANNERTOOL
     -DAPP_ROMFS="${CIA_ROMFS}" \
     -rsf "${ROOT}/platform/3ds/cia/legend-of-doom-3ds.rsf" \
     -target t -exefslogo \
+    -major "${TITLE_MAJOR}" -minor "${TITLE_MINOR}" -micro "${TITLE_MICRO}" \
     -elf "${GAME_BUILD}/gzdoom.elf" \
     -icon "${SMDH}" \
     -banner "${GAME_BUILD}/legend-of-doom-3ds.bnr"

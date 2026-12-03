@@ -24,8 +24,9 @@ change (what goes where: the table in `CLAUDE.md`).
 Only what no other place records. Bugs: the open GitHub issues. Tasks: the unticked
 boxes below. History: `git log` and the decisions log.
 
-**Release line:** `release/v0.3.1` (renamed from `release/v0.3.0` right after its tag).
-Published: **`v0.3.0`** beta (2026-10-19, the tag workflow; the first with the Old 3DS / 2DS, control
+**Release line:** `release/v0.3.2` (renamed from `release/v0.3.1` right after its tag).
+Published: **`v0.3.1`** stable (2026-10-19, on `main`: U5-U7, U9, #28, the weapon order, the updater's notes with
+the betas on the way), **`v0.3.0`** beta (2026-10-19, the tag workflow; the first with the Old 3DS / 2DS, control
 schemes, the 2DS memory / music / speed work; its release body was edited afterwards: the sprint line
 without `( ) ;`, the downloads line "every Nintendo 3DS / 2DS model"), **`v0.2.4`** stable (`main`),
 `v0.2.3` and `v0.2.2` betas, **`v0.2.1`** and **`v0.2.0`** stables, `v0.1.0` beta.
@@ -37,7 +38,7 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 
 | Branch | What | State |
 |---|---|---|
-| `fix/horizon-fog-fade` | the sky fades to MAP01's fog colour at the horizon (#14) | Parked, pushed, **not merged**: does not remove the pop of the tall mountains |
+| (none open) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
 `fix/new3ds-64mb-warning`, `claude/*`) are merged or spent; their worktrees can be cleaned up.
@@ -46,17 +47,18 @@ The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
 - The `v0.3.0` beta through the updater (Beta channel), and the `v0.2.4` stable (Release channel).
 - #27's trigger: why a New 3DS sometimes starts in 64 MB (the screen now stops it; reboot fixes it).
 
-**Priority** (2026-10-19, owner): the HOME menu's black screens (#7) is "the only important thing
-left"; the owner's wishes U6-U9 and #28 come after, written down only (2026-10-19: "documéntalas").
-Claude recommends checking the 2DS saves (#21 / #23) before a stable; the owner has not chosen yet.
+**Priority:** the HOME menu's black screens (#7) were "the only important thing left"; fixed 2026-10-19
+(owner-checked on the New 3DS; the 2DS has not tried it). Claude recommends checking the 2DS saves
+(#21 / #23) before a stable; the owner has not chosen yet.
 
 **Start here:**
-1. #7: the game's two screens are black behind the HOME menu (framebuffer format / swap state; check
-   the title, the menus and a level, New 3DS and 2DS).
+1. #7 is fixed on the New 3DS (`fix/home-black-screens`, merged); check HOME on the 2DS and the
+   `hardware-safe` profile (SDL presenter) too, then close the issue.
 2. Ask the owner about a 2DS save test: play long, then save by hand and at caves. #21 (the save's JSON
    could not grow) is probably fixed by #25 (the GC runs again); #23 (an object freed while saved) is
    not explained, and the GC now runs every ~1 MB, which could make a dangling pointer show sooner.
-3. U8: the start-up progress bars on the touch screen.
+3. U8: the start-up progress bars on the touch screen. (#14 closed by the owner: the draw distance; the
+   2DS saves, #21 / #23, have not failed again in the owner's tests.)
 4. (Done 2026-10-19, owner-checked: U5, U6, U7, U9, #28, and weapprev / weapnext following the bottom grid's order.)
 5. Back to the 2DS's speed: the heavy MAP01 spot's remaining frame (logic ~9 ms a tic, the walk's walls
    ~2.5 ms, the GPU capture's geometry ~3 ms; `lod3ds_sections`), P4.2 with 3D, P4.10's rest, P4.11,
@@ -828,3 +830,11 @@ dungeon, a boss, `hardware-safe`, the Old 3DS.
   the view is forgotten when a level loads (`I_3DSMapLoadBegin`). Weapon cycling (`weapprev` /
   `weapnext`) follows the bottom grid's weapon row, left to right (owner: the B items are not selectable
   and do nothing; the weapons are what cycles).
+- **2026-10-19** #7's cause: SDL's 3DS video driver starts `gfxInit(GSP_RGBA8_OES, ...)` and the HOME menu
+  cannot capture 32-bit framebuffers (the same as `../sm-3ds` #20). A patch (`sdl2-3ds-bgr8-framebuffer.patch`)
+  starts them as `GSP_BGR8_OES` and makes BGR24 SDL's default mode; `gpu_3ds.cpp` outputs `RGB8`; every
+  CPU writer of the top screen (`diagnostics_3ds.cpp`: Triforce, start-up bars, message screen, map-load
+  box, keyboard top) writes 3 bytes a pixel. The CPU-drawn bottom interface keeps its 32-bit buffer and is
+  converted on the way to the framebuffer (`gpu_3ds.cpp`, and `EndBottomFrame` when the GPU path is not
+  ready). sm-3ds also drained the GPU queue in an APT suspend hook for a console freeze on closing from
+  HOME; not seen here, not done.
