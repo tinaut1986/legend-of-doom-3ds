@@ -25,6 +25,24 @@ The port uses GZDoom 4.7.1 and Freedoom: Phase 2. No NES ROM or commercial Doom 
 
 Release notes: [docs/release-notes](docs/release-notes/). Roadmap and open work: [docs/PLAN.md](docs/PLAN.md).
 
+## Screenshots
+
+Taken on a New 3DS, both screens.
+
+<p align="center">
+  <img src="docs/images/lod3ds-overworld.png" alt="The overworld, with the inventory and map on the bottom screen" width="300">
+  &nbsp;
+  <img src="docs/images/lod3ds-dungeon.png" alt="A dungeon, with the inventory and map on the bottom screen" width="300">
+</p>
+
+<p align="center">
+  <img src="docs/images/lod3ds-title-menu.png" alt="Title screen and main menu" width="250">
+  &nbsp;
+  <img src="docs/images/lod3ds-options.png" alt="Options menu" width="250">
+  &nbsp;
+  <img src="docs/images/lod3ds-load-game.png" alt="Load game menu with a preview" width="250">
+</p>
+
 ## Download and installation
 
 Download the CIA from [GitHub Releases](https://github.com/tinaut1986/legend-of-doom-3ds/releases/latest).
