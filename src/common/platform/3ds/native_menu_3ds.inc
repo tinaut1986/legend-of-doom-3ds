@@ -677,6 +677,8 @@ void DrawNativeOptionMenu(unsigned char *framebuffer, DOptionMenuDescriptor *des
 			break;
 		}
 	}
+	// Who makes the port, between the ninth row and the hint: its installers get shared without the page.
+	if (currentTab >= 0) NesCenteredText(framebuffer, 215, "LEGEND OF DOOM 3DS BY TINAUT1986", 1, NesGray);
 	NesHint(framebuffer, currentTab < 0 ? "A CHANGE   B BACK" : "L R TAB   A CHANGE   B BACK");
 }
 
