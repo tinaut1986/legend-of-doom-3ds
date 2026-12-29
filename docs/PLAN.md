@@ -19,13 +19,14 @@ change (what goes where: the table in `CLAUDE.md`).
   (2026-10-12): almost everything runs on the CPU, it is not known to reach 60 fps
   even on the New 3DS, there is no stereo 3D, and the Old 3DS does not run it.
 
-## Status (2026-10-19)
+## Status (2026-12-29)
 
 Only what no other place records. Bugs: the open GitHub issues. Tasks: the unticked
 boxes below. History: `git log` and the decisions log.
 
-**Release line:** `release/v0.3.2` (renamed from `release/v0.3.1` right after its tag).
-Published: **`v0.3.1`** stable (2026-10-19, on `main`: U5-U7, U9, #28, the weapon order, the updater's notes with
+**Release line:** `release/v0.4.1` (renamed from `release/v0.3.3`, which shipped as `v0.4.0` on the owner's word).
+Published: **`v0.4.0`** stable (2026-12-29, on `main`: the speed work of #31, the crossfade fix, the battery,
+the author credit), **`v0.3.2`** stable (2026-12-03), **`v0.3.1`** stable (2026-10-19, on `main`: U5-U7, U9, #28, the weapon order, the updater's notes with
 the betas on the way), **`v0.3.0`** beta (2026-10-19, the tag workflow; the first with the Old 3DS / 2DS, control
 schemes, the 2DS memory / music / speed work; its release body was edited afterwards: the sprint line
 without `( ) ;`, the downloads line "every Nintendo 3DS / 2DS model"), **`v0.2.4`** stable (`main`),
@@ -38,7 +39,12 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 
 | Branch | What | State |
 |---|---|---|
-| (none open) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
+| `feat/animated-battery` | the status bar's battery with its percentage (mcu::HWC) and Doom's slime while it charges | merged into `release/v0.3.3` 2026-12-29; drawing checked in Azahar, the animation in play still to be seen on a console |
+| `perf/gpu-static-world` (#31) | Walls and flats kept in memory for the GPU, light in a vertex shader, textures in VRAM (`docs/frame-budget.md`) | 1.6-2.7x on the New 3DS, 1.5-1.9x on the 2DS (2026-12-29); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
+| `perf/bsp-walk` (#31) | The BSP walk only works out visibility when the GPU draws (`docs/frame-budget.md`). Cut from `perf/gpu-static-world` | 2DS 1.5-1.7x with `perf/idle-things` (2026-12-29); New 3DS 1.1-1.9x mono, about the same in stereo except MAP01 start (1.2x); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
+| `perf/idle-things` | Cheaper check of the things at rest; animated ones only count down between frames | 2DS thinkers 4.36 -> 3.5-3.9 ms a tic in MAP01, two builds (2026-12-29); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
+| `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; merged into `release/v0.3.3` 2026-12-29 on the owner's word |
+| (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
 `fix/new3ds-64mb-warning`, `claude/*`) are merged or spent; their worktrees can be cleaned up.

@@ -75,9 +75,13 @@
 
 #ifdef __3DS__
 #include "common/platform/3ds/diagnostics_3ds.h"
+#include "common/platform/3ds/gpu_world_3ds.h"
+#include "portal.h"
 #include "common/platform/3ds/perf_3ds.h"
 #include "c_dispatch.h"
 #include <3ds.h>
+#include <algorithm>
+#include <iterator>
 #endif
 
 EXTERN_CVAR(Bool, r_fullbrightignoresectorcolor);
@@ -168,6 +172,10 @@ namespace
 			thread->Clip3D->CurrentSkybox == 0;
 	}
 
+	// The answer for the scene being walked (RenderScene): asking again for every line and thing
+	// compared the map's name each time.
+	bool SceneDistanceCull;
+
 	bool Map01ExteriorDistanceCullCandidate(const sector_t *sector)
 	{
 		return Is3DSMap01ExteriorSector(sector);
@@ -178,6 +186,8 @@ namespace
 	{
 		return false;
 	}
+
+	bool SceneDistanceCull;
 
 	bool Map01ExteriorDistanceCullCandidate(const sector_t *)
 	{
@@ -577,6 +587,7 @@ namespace swrenderer
 		}
 	}
 
+	CVAR(Bool, lod3ds_walk_check, false, 0) // CheckVisibilityWalk, debug
 	// The walk's parts, summed over a RenderScene and handed to lod3ds_sections at its end.
 	static uint64_t WalkPlaneTicks, WalkSpriteTicks, WalkLineTicks, WalkSubsectors;
 #endif
@@ -782,7 +793,7 @@ namespace swrenderer
 			// occluders remain topologically complete. FarClipLine preserves the
 			// projected clip/visplane contribution of a distant segment without
 			// paying for its textured wall draw.
-			if (Map01RootDistanceCullActive(Thread) &&
+			if (SceneDistanceCull &&
 				Map01ExteriorDistanceCullCandidate(frontsector) &&
 				LineIsOutsideDistance(viewpointPos, line->v1->fPos(),
 				line->v2->fPos(), Map01CullDistanceSquared()))
@@ -994,10 +1005,22 @@ namespace swrenderer
 		SeenActors.clear();
 
 		InSubsector = nullptr;
+		SceneDistanceCull = Map01RootDistanceCullActive(Thread);
 #ifdef __3DS__
 		if (Thread->MainThread) LastMainOpaquePass3DS = this;
 		WalkPlaneTicks = WalkSpriteTicks = WalkLineTicks = WalkSubsectors = 0;
 		const uint64_t walkStart = svcGetSystemTick();
+		if (BeginVisibilityWalk(Level))
+		{
+			WalkVisibility(Level->HeadNode());
+			I_3DSSectionAdd("walk: fast", svcGetSystemTick() - walkStart);
+			I_3DSSectionAdd("walk: fast, sprites", WalkSpriteTicks);
+			I_3DSSectionAdd("walk: subsectors (x1000 = count)", PvsSubsectors.size() * SYSCLOCK_ARM11 / 1000000);
+			if (lod3ds_walk_check) CheckVisibilityWalk(Level);
+			if (Thread->MainThread)
+				WallCycles.Unclock();
+			return;
+		}
 #endif
 		RenderBSPNode(Level->HeadNode());	// The head node is the last node output.
 #ifdef __3DS__
@@ -1082,6 +1105,395 @@ namespace swrenderer
 		}
 		RenderSubsector((subsector_t *)((uint8_t *)node - 1));
 	}
+
+#ifdef __3DS__
+	// The visibility walk. With the GPU drawing the world (gpu_world_3ds.cpp) the BSP walk only has
+	// to say which subsectors and things show, so nothing of the swrenderer's lines and planes is
+	// worked out: a wall that hides nothing is not even projected, each vertex is turned to the
+	// view once a frame, and all of it is done in floats, from a compact copy of the segs. The
+	// general walk above stays for what is rare (moving polyobjects, Transfer_Heights, slopes next
+	// to an opening, portals) and for the pictures the CPU draws.
+	CVAR(Bool, lod3ds_fast_walk, true, 0)
+
+	namespace
+	{
+		struct FWalkVertex
+		{
+			float X, Y;       // on the map
+			float Side, Depth; // turned to the view, as FWallCoords' tleft and tright
+			float Distance2;  // from the eye
+			int Column;       // on the screen, when inside the view's edges
+			uint32_t Frame;
+		};
+
+		enum : uint8_t { WalkMini, WalkOneSided, WalkTwoSided, WalkSlow, WalkSkip };
+		struct FWalkSeg
+		{
+			uint32_t V1, V2;
+			int32_t Back;
+			uint8_t Kind;
+		};
+
+		struct FWalkSector
+		{
+			double Floor, Ceiling;
+			uint32_t Frame;
+			bool Flat, HeightSec, Sky, Exterior;
+		};
+
+		std::vector<FWalkVertex> WalkVertices;
+		std::vector<FWalkSeg> WalkSegs;
+		std::vector<FWalkSector> WalkSectors;
+		FString WalkMap;
+		FLevelLocals *WalkLevel;
+		uint32_t WalkFrame;
+		// The facing segs of every subsector of the last walk, and where each subsector's start
+		// (UINT32_MAX: not sorted out).
+		std::vector<uint32_t> WalkFacing;
+		std::vector<uint32_t> WalkFacingStart;
+		VisibleSegmentRenderer WalkVisitor;
+
+		struct FWalkView
+		{
+			fixed_t FixedX, FixedY;
+			float X, Y, Sin, Cos, TanCos, TanSin, CenterX;
+			float CullDistance2;
+			int Width;
+		} WalkView;
+
+		void BuildWalkMap(FLevelLocals *level)
+		{
+			WalkVertices.assign(level->vertexes.Size(), FWalkVertex{});
+			for (unsigned i = 0; i < level->vertexes.Size(); ++i)
+			{
+				WalkVertices[i].X = float(level->vertexes[i].fX());
+				WalkVertices[i].Y = float(level->vertexes[i].fY());
+			}
+			WalkSectors.assign(level->sectors.Size(), FWalkSector{});
+			WalkSegs.resize(level->segs.Size());
+			const vertex_t *first = level->vertexes.Size() ? &level->vertexes[0] : nullptr;
+			for (unsigned i = 0; i < level->segs.Size(); ++i)
+			{
+				const seg_t &seg = level->segs[i];
+				FWalkSeg &walk = WalkSegs[i];
+				walk.V1 = uint32_t(seg.v1 - first);
+				walk.V2 = uint32_t(seg.v2 - first);
+				walk.Back = seg.backsector != nullptr ? seg.backsector->Index() : -1;
+				if (seg.sidedef != nullptr && (seg.sidedef->Flags & WALLF_POLYOBJ))
+					walk.Kind = WalkSkip;
+				else if (walk.V1 >= level->vertexes.Size() || walk.V2 >= level->vertexes.Size())
+					walk = FWalkSeg{ 0, 0, -1, WalkSlow };
+				else if (seg.linedef == nullptr)
+					walk.Kind = WalkMini;
+				else if (seg.linedef->isVisualPortal())
+					walk.Kind = WalkSlow;
+				else
+					walk.Kind = seg.backsector != nullptr ? WalkTwoSided : WalkOneSided;
+			}
+			WalkMap = level->MapName;
+			WalkLevel = level;
+			WalkFrame = 0;
+		}
+
+		const FWalkVertex &TurnedVertex(uint32_t index)
+		{
+			FWalkVertex &v = WalkVertices[index];
+			if (v.Frame == WalkFrame) return v;
+			v.Frame = WalkFrame;
+			const float x = v.X - WalkView.X, y = v.Y - WalkView.Y;
+			v.Side = x * WalkView.Sin - y * WalkView.Cos;
+			v.Depth = x * WalkView.TanCos + y * WalkView.TanSin;
+			v.Distance2 = x * x + y * y;
+			if (v.Depth > 0.0f && v.Side >= -v.Depth && v.Side <= v.Depth)
+				v.Column = int(WalkView.CenterX + v.Side * WalkView.CenterX / v.Depth + 0.5f);
+			return v;
+		}
+
+		const FWalkSector &SectorNow(FLevelLocals *level, int index)
+		{
+			FWalkSector &s = WalkSectors[index];
+			if (s.Frame == WalkFrame) return s;
+			s.Frame = WalkFrame;
+			const sector_t &sector = level->sectors[index];
+			s.Flat = !sector.floorplane.isSlope() && !sector.ceilingplane.isSlope();
+			s.Floor = sector.floorplane.ZatPoint(0., 0.);
+			s.Ceiling = sector.ceilingplane.ZatPoint(0., 0.);
+			s.HeightSec = sector.GetHeightSec() != nullptr;
+			s.Sky = sector.GetTexture(sector_t::ceiling) == skyflatnum;
+			s.Exterior = SceneDistanceCull && Map01ExteriorDistanceCullCandidate(&sector);
+			return s;
+		}
+
+		// The columns a seg covers, as FWallCoords::Init; false when it is out of the view.
+		bool SegColumns(const FWalkVertex &a, const FWalkVertex &b, int &x1, int &x2)
+		{
+			if (a.Side >= -a.Depth)
+			{
+				if (a.Side > a.Depth || a.Depth < float(TOO_CLOSE_Z)) return false;
+				x1 = a.Column;
+			}
+			else
+			{
+				if (b.Side < -b.Depth) return false;
+				const float den = a.Side - b.Side - b.Depth + a.Depth;
+				if (den == 0.0f) return false;
+				if (a.Depth + (b.Depth - a.Depth) * ((a.Side + a.Depth) / den) < float(TOO_CLOSE_Z)) return false;
+				x1 = 0;
+			}
+			if (b.Side <= b.Depth)
+			{
+				if (b.Side < -b.Depth || b.Depth < float(TOO_CLOSE_Z)) return false;
+				x2 = b.Column;
+			}
+			else
+			{
+				if (a.Side > a.Depth) return false;
+				const float den = b.Depth - a.Depth - b.Side + a.Side;
+				if (den == 0.0f) return false;
+				if (a.Depth + (b.Depth - a.Depth) * ((a.Side - a.Depth) / den) < float(TOO_CLOSE_Z)) return false;
+				x2 = WalkView.Width;
+			}
+			return x2 > x1;
+		}
+
+		// Whether a seg lies wholly beyond one edge of the view, with room for the stereo eyes.
+		bool SegIsAside(const FWalkVertex &a, const FWalkVertex &b)
+		{
+			const float edgeA = a.Depth * 1.15f + 8.0f, edgeB = b.Depth * 1.15f + 8.0f;
+			return (a.Side > edgeA && b.Side > edgeB) || (a.Side < -edgeA && b.Side < -edgeB);
+		}
+
+		// LineIsOutsideDistance without its division.
+		bool SegIsFar(const FWalkVertex &a, const FWalkVertex &b)
+		{
+			const float limit = WalkView.CullDistance2;
+			if (a.Distance2 <= limit || b.Distance2 <= limit) return false;
+			const float ax = WalkView.X - a.X, ay = WalkView.Y - a.Y;
+			const float dx = b.X - a.X, dy = b.Y - a.Y;
+			const float along = ax * dx + ay * dy, length2 = dx * dx + dy * dy;
+			if (along <= 0.0f || along >= length2) return true;
+			const float cross = ax * dy - ay * dx;
+			return cross * cross > limit * length2;
+		}
+
+		// SWRenderLine::IsSolid for a two-sided line between flat sectors.
+		bool OpeningIsShut(const FWalkSector &front, const FWalkSector &back, const seg_t &seg)
+		{
+			if (back.Ceiling <= front.Floor || back.Floor >= front.Ceiling) return true;
+			if (back.Ceiling > back.Floor || (back.Sky && front.Sky)) return false;
+			return (back.Ceiling >= front.Ceiling || seg.sidedef->GetTexture(side_t::top).isValid()) &&
+				(back.Floor <= front.Floor || seg.sidedef->GetTexture(side_t::bottom).isValid());
+		}
+
+		// RenderOpaquePass::CheckBBox in floats.
+		bool BoxIsVisible(const float *box, RenderClipSegment *clip)
+		{
+			const float left = box[BOXLEFT] - WalkView.X, right = box[BOXRIGHT] - WalkView.X;
+			const float top = box[BOXTOP] - WalkView.Y, bottom = box[BOXBOTTOM] - WalkView.Y;
+			float x1, y1, x2, y2;
+			if (top <= 0.0f) // the eye is north of the box
+			{
+				if (left >= 0.0f) { x1 = right; y1 = top; x2 = left; y2 = bottom; }
+				else if (right > 0.0f) { x1 = right; y1 = top; x2 = left; y2 = top; }
+				else { x1 = right; y1 = bottom; x2 = left; y2 = top; }
+			}
+			else if (bottom < 0.0f)
+			{
+				if (left >= 0.0f) { x1 = left; y1 = top; x2 = left; y2 = bottom; }
+				else if (right > 0.0f) return true;
+				else { x1 = right; y1 = bottom; x2 = right; y2 = top; }
+			}
+			else
+			{
+				if (left >= 0.0f) { x1 = left; y1 = top; x2 = right; y2 = bottom; }
+				else if (right > 0.0f) { x1 = left; y1 = bottom; x2 = right; y2 = bottom; }
+				else { x1 = left; y1 = bottom; x2 = right; y2 = top; }
+			}
+			// Sitting on a line?
+			if (y1 * (x1 - x2) + x1 * (y2 - y1) >= -0.01f) return true;
+			const float side1 = x1 * WalkView.Sin - y1 * WalkView.Cos;
+			const float side2 = x2 * WalkView.Sin - y2 * WalkView.Cos;
+			const float depth1 = x1 * WalkView.TanCos + y1 * WalkView.TanSin;
+			const float depth2 = x2 * WalkView.TanCos + y2 * WalkView.TanSin;
+			int sx1 = 0, sx2 = WalkView.Width;
+			if (side1 >= -depth1)
+			{
+				if (side1 > depth1 || depth1 == 0.0f) return false;
+				sx1 = int(WalkView.CenterX + side1 * WalkView.CenterX / depth1 + 0.5f);
+			}
+			else if (side2 < -depth2 || side1 - side2 - depth2 + depth1 == 0.0f) return false;
+			if (side2 <= depth2)
+			{
+				if (side2 < -depth2 || depth2 == 0.0f) return false;
+				sx2 = int(WalkView.CenterX + side2 * WalkView.CenterX / depth2 + 0.5f);
+			}
+			else if (side1 > depth1 || depth2 - depth1 - side2 + side1 == 0.0f) return false;
+			return clip->IsVisible(sx1, sx2);
+		}
+	}
+
+	const uint32_t *RenderOpaquePass::FacingSegs(size_t n, uint32_t &count)
+	{
+		if (n >= WalkFacingStart.size() || WalkFacingStart[n] == UINT32_MAX) return nullptr;
+		const uint32_t start = WalkFacingStart[n];
+		count = WalkFacing[start];
+		return WalkFacing.data() + start + 1;
+	}
+
+	// Whether this scene can be walked for visibility alone, and its view.
+	bool RenderOpaquePass::BeginVisibilityWalk(FLevelLocals *level)
+	{
+		const RenderPortal *portal = Thread->Portal.get();
+		WalkFacing.clear();
+		WalkFacingStart.clear();
+		if (!lod3ds_fast_walk || !Thread->MainThread || !I_3DSGpuWorldActive() || TraceSolid3DS ||
+			TraceSubsector3DS >= 0 || portal->CurrentPortal != nullptr || portal->CurrentPortalInSkybox ||
+			portal->CurrentPortalUniq != 0 || (portal->MirrorFlags & RF_XFLIP) || level->nodes.Size() == 0)
+			return false;
+		if (WalkLevel != level || WalkVertices.size() != level->vertexes.Size() ||
+			WalkSegs.size() != level->segs.Size() || WalkSectors.size() != level->sectors.Size() ||
+			WalkMap.CompareNoCase(level->MapName) != 0)
+			BuildWalkMap(level);
+		if (++WalkFrame == 0) { BuildWalkMap(level); ++WalkFrame; }
+		const RenderViewport *viewport = Thread->Viewport.get();
+		const FRenderViewpoint &vp = viewport->viewpoint;
+		WalkView = FWalkView{ FLOAT2FIXED(vp.Pos.X), FLOAT2FIXED(vp.Pos.Y), float(vp.Pos.X),
+			float(vp.Pos.Y), float(vp.Sin), float(vp.Cos), float(vp.TanCos), float(vp.TanSin),
+			float(viewport->CenterX), float(Map01CullDistanceSquared()), viewwidth };
+		return true;
+	}
+
+	// lod3ds_walk_check (debug): the general walk again after the visibility one, and what it finds that
+	// the other missed (or the other way round, which 3D floors do), counted for
+	// lod3ds_walk_result [reset]. The frame is then drawn from the general walk.
+	static uint32_t CheckedWalks, CheckedSubsectors, WalksMissing, WalksExtra;
+	void RenderOpaquePass::CheckVisibilityWalk(FLevelLocals *level)
+	{
+		const std::vector<uint32_t> fast = PvsSubsectors;
+		for (uint32_t sub : fast) SubsectorDepths[sub] = 0xffffffff;
+		PvsSubsectors.clear();
+		SeenSpriteSectors.clear();
+		SeenActors.clear();
+		WalkFacing.clear();
+		WalkFacingStart.clear();
+		Thread->ClipSegments->Clear(0, viewwidth);
+		I_3DSGpuWorldBeginScene(Thread);
+		RenderBSPNode(level->HeadNode());
+		std::vector<uint32_t> a = fast, b = PvsSubsectors, missing, extra;
+		std::sort(a.begin(), a.end());
+		std::sort(b.begin(), b.end());
+		std::set_difference(b.begin(), b.end(), a.begin(), a.end(), std::back_inserter(missing));
+		std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(extra));
+		++CheckedWalks;
+		CheckedSubsectors += uint32_t(b.size());
+		if (!extra.empty()) ++WalksExtra;
+		if (missing.empty()) return;
+		if (++WalksMissing <= 20)
+		{
+			const FRenderViewpoint &vp = Thread->Viewport->viewpoint;
+			Printf("walk: missed %u (first %u) at %.4f %.4f angle %.4f\n", unsigned(missing.size()),
+				missing[0], vp.Pos.X, vp.Pos.Y, vp.Angles.Yaw.Degrees);
+		}
+	}
+
+	CCMD(lod3ds_walk_result)
+	{
+		Printf("walk check: %u walks, %u subsectors, %u walks with some missed, %u with extra\n",
+			CheckedWalks, CheckedSubsectors, WalksMissing, WalksExtra);
+		if (argv.argc() > 1) CheckedWalks = CheckedSubsectors = WalksMissing = WalksExtra = 0;
+	}
+
+	void RenderOpaquePass::WalkVisibility(void *node)
+	{
+		while (!((size_t)node & 1))
+		{
+			node_t *bsp = (node_t *)node;
+			const int side = R_PointOnSide(WalkView.FixedX, WalkView.FixedY, bsp);
+			WalkVisibility(bsp->children[side]);
+			if (!BoxIsVisible(bsp->bbox[side ^ 1], Thread->ClipSegments.get())) return;
+			node = bsp->children[side ^ 1];
+		}
+		WalkSubsector((subsector_t *)((uint8_t *)node - 1));
+	}
+
+	void RenderOpaquePass::WalkSubsector(subsector_t *sub)
+	{
+		sector_t *sector = sub->sector;
+		FLevelLocals *level = sector->Level;
+		const FWalkSector &front = SectorNow(level, sector->Index());
+		if (sub->polys != nullptr || front.HeightSec)
+		{
+			RenderSubsector(sub);
+			return;
+		}
+		SubsectorDepths[sub->Index()] = (uint32_t)PvsSubsectors.size();
+		// The general walk adds subsectors of its own.
+		WalkFacingStart.resize(PvsSubsectors.size(), UINT32_MAX);
+		PvsSubsectors.push_back(sub->Index());
+		const size_t facing = WalkFacing.size();
+		WalkFacingStart.push_back(uint32_t(facing));
+		WalkFacing.push_back(0);
+		sector->MoreFlags |= SECMF_DRAWN;
+
+		if (sector->touching_renderthings != nullptr && !SeenSpriteSectors.Contains(sector))
+		{
+			const uint64_t start = svcGetSystemTick();
+			FakeSide = WaterFakeSide::Center;
+			const bool foggy = level->fadeto || sector->Colormap.FadeColor ||
+				(level->flags & LEVEL_HASFADETABLE) || Is3DSMap01ExteriorSector(sector);
+			const bool nc = !!(level->flags3 & LEVEL3_NOCOLOREDSPRITELIGHTING);
+			FDynamicColormap *colormap = Apply3DSMap01DistanceFog(sector,
+				GetSpriteColorTable(sector->Colormap, sector->SpecialColors[sector_t::sprites], nc));
+			AddSprites(sector, front.Sky ? sector->GetCeilingLight() : sector->GetFloorLight(),
+				FakeSide, foggy, colormap);
+			WalkSpriteTicks += svcGetSystemTick() - start;
+		}
+
+		// A 3D floor's planes and sides hide nothing, as in the swrenderer, whose RenderWallSegment
+		// returns false for them.
+		RenderClipSegment *clip = Thread->ClipSegments.get();
+		const uint32_t firstSeg = uint32_t(sub->firstline - &level->segs[0]);
+		for (uint32_t i = firstSeg; i < firstSeg + sub->numlines; ++i)
+		{
+			const FWalkSeg &walk = WalkSegs[i];
+			if (walk.Kind == WalkSkip) continue;
+			if (walk.Kind == WalkSlow)
+			{
+				WalkFacingStart.back() = UINT32_MAX;
+				InSubsector = sub;
+				renderline.Render(&level->segs[i], sub, sector, nullptr, nullptr, nullptr, Fake3DOpaque::Normal);
+				InSubsector = nullptr;
+				continue;
+			}
+			const bool drawn = (sub->flags & SSECMF_DRAWN) != 0;
+			if (walk.Kind == WalkMini && drawn) continue;
+			const FWalkVertex &a = TurnedVertex(walk.V1), &b = TurnedVertex(walk.V2);
+			if (a.Side * b.Depth - a.Depth * b.Side >= 0.0f) continue; // it faces away
+			if (walk.Kind != WalkMini && !SegIsAside(a, b)) WalkFacing.push_back(i);
+			const bool far = front.Exterior && walk.Kind != WalkMini && SegIsFar(a, b);
+			bool solid = far || walk.Kind == WalkOneSided;
+			if (!solid && walk.Kind == WalkTwoSided)
+			{
+				const FWalkSector &back = SectorNow(level, walk.Back);
+				if (back.HeightSec || !back.Flat || !front.Flat)
+				{
+					InSubsector = sub;
+					renderline.Render(&level->segs[i], sub, sector, nullptr, nullptr, nullptr, Fake3DOpaque::Normal);
+					InSubsector = nullptr;
+					continue;
+				}
+				solid = OpeningIsShut(front, back, level->segs[i]);
+			}
+			if (!solid && drawn) continue; // it hides nothing, and the automap has the subsector
+			int x1, x2;
+			if (!SegColumns(a, b, x1, x2)) continue;
+			const bool visible = solid ? clip->Clip(x1, x2, true, &WalkVisitor) : clip->Check(x1, x2);
+			if (far) I_3DSRecordDrawDistanceLineCull();
+			else if (visible) sub->flags |= SSECMF_DRAWN;
+		}
+		WalkFacing[facing] = uint32_t(WalkFacing.size() - facing - 1);
+	}
+#endif
 
 	void RenderOpaquePass::ClearClip()
 	{
@@ -1182,7 +1594,7 @@ namespace swrenderer
 			{
 				const DVector3 &eye = Thread->Viewport->viewpoint.Pos;
 				const double dx = thing->X() - eye.X, dy = thing->Y() - eye.Y;
-				if (Map01RootDistanceCullActive(Thread) &&
+				if (SceneDistanceCull &&
 					Map01ExteriorDistanceCullCandidate(thing->Sector) &&
 					dx * dx + dy * dy + (thing->Z() - eye.Z) * (thing->Z() - eye.Z) > Map01CullDistanceSquared())
 				{
@@ -1317,7 +1729,7 @@ namespace swrenderer
 			return false;
 
 		double distanceSquared = (thing->Pos() - Thread->Viewport->viewpoint.Pos).LengthSquared();
-		if (Map01RootDistanceCullActive(Thread) &&
+		if (SceneDistanceCull &&
 			Map01ExteriorDistanceCullCandidate(thing->Sector) &&
 			distanceSquared > Map01CullDistanceSquared())
 		{

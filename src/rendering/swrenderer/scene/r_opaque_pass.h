@@ -81,6 +81,9 @@ namespace swrenderer
 #ifdef __3DS__
 		// The subsectors the last pass found visible, front to back (gpu_world_3ds.cpp).
 		const std::vector<uint32_t> &VisibleSubsectors() const { return PvsSubsectors; }
+		// The segs of the n-th of them that face the eye inside the view, by index, and how many;
+		// nullptr when the walk did not sort them out (all of the subsector's may show).
+		static const uint32_t *FacingSegs(size_t n, uint32_t &count);
 #endif
 
 	private:
@@ -101,6 +104,14 @@ namespace swrenderer
 		subsector_t *InSubsector = nullptr;
 		WaterFakeSide FakeSide = WaterFakeSide::Center;
 		bool r_fakingunderwater = false;
+
+#ifdef __3DS__
+		// The walk when the GPU draws the world: only what is visible (r_opaque_pass.cpp).
+		bool BeginVisibilityWalk(FLevelLocals *level);
+		void WalkVisibility(void *node);
+		void WalkSubsector(subsector_t *sub);
+		void CheckVisibilityWalk(FLevelLocals *level);
+#endif
 
 		SWRenderLine renderline;
 #ifdef __3DS__

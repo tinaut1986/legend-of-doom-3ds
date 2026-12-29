@@ -3616,15 +3616,17 @@ void P_3DSRecreateLights(DThinker *thinker, void *dolights)
 	}
 }
 
-bool P_3DSStaticThinker(DThinker *thinker)
+// Which Tick a class has, for P_3DSStaticThinker. Asked once per class: every tic asks it for each
+// of MAP01's ~640 things.
+enum EStaticTick : uint8_t { StaticTickNo, StaticTickActor, StaticTickLight, StaticTickInventory };
+static size_t StaticOwnerOffset, StaticDropTimeOffset;
+
+static EStaticTick FindStaticTick(const PClass *type)
 {
-	if (!lod3ds_static_thinkers || !thinker->IsKindOf(RUNTIME_CLASS(AActor))) return false;
 	static unsigned tickIndex = ~0u;
 	static VMFunction *actorTick = nullptr;
 	static VMFunction *inventoryTick = nullptr;
 	static VMFunction *dynamicLightTick = nullptr;
-	static PClass *inventoryClass = nullptr;
-	static size_t ownerOffset = 0, dropTimeOffset = 0;
 	if (tickIndex == ~0u)
 	{
 		tickIndex = GetVirtualIndex(RUNTIME_CLASS(DThinker), "Tick");
@@ -3638,7 +3640,7 @@ bool P_3DSStaticThinker(DThinker *thinker)
 		{
 			dynamicLightTick = lights->Virtuals[tickIndex];
 		}
-		inventoryClass = PClass::FindClass(NAME_Inventory);
+		PClass *inventoryClass = PClass::FindClass(NAME_Inventory);
 		auto owner = inventoryClass != nullptr ?
 			dyn_cast<PField>(inventoryClass->FindSymbol(NAME_Owner, true)) : nullptr;
 		auto dropTime = inventoryClass != nullptr ?
@@ -3646,33 +3648,58 @@ bool P_3DSStaticThinker(DThinker *thinker)
 		if (owner != nullptr && dropTime != nullptr && inventoryClass->Virtuals.Size() > tickIndex)
 		{
 			inventoryTick = inventoryClass->Virtuals[tickIndex];
-			ownerOffset = owner->Offset;
-			dropTimeOffset = dropTime->Offset;
+			StaticOwnerOffset = owner->Offset;
+			StaticDropTimeOffset = dropTime->Offset;
 		}
 	}
-	const PClass *type = thinker->GetClass();
-	if (type->Virtuals.Size() <= tickIndex) return false;
+	if (!type->IsDescendantOf(RUNTIME_CLASS(AActor)) || type->Virtuals.Size() <= tickIndex)
+		return StaticTickNo;
 	VMFunction *tick = type->Virtuals[tickIndex];
+	if (tick == dynamicLightTick && dynamicLightTick != nullptr) return StaticTickLight;
+	if (tick == inventoryTick && inventoryTick != nullptr) return StaticTickInventory;
+	return tick == actorTick ? StaticTickActor : StaticTickNo;
+}
+
+bool P_3DSStaticThinker(DThinker *thinker)
+{
+	if (!lod3ds_static_thinkers) return false;
+	static struct { const PClass *Type; EStaticTick Tick; } known[64];
+	const PClass *type = thinker->GetClass();
+	auto &entry = known[(reinterpret_cast<uintptr_t>(type) >> 4 ^ reinterpret_cast<uintptr_t>(type) >> 10) & 63];
+	if (entry.Type != type)
+	{
+		entry.Tick = FindStaticTick(type);
+		entry.Type = type;
+	}
+	if (entry.Tick == StaticTickNo) return false;
+	if (entry.Tick == StaticTickLight) return true;
 	AActor *actor = static_cast<AActor *>(thinker);
-	if (tick == dynamicLightTick && dynamicLightTick != nullptr) return true;
-	if (tick == inventoryTick && inventoryTick != nullptr)
+	const int tics = actor->tics;
+	if (entry.Tick == StaticTickInventory)
 	{
 		const char *base = reinterpret_cast<const char *>(actor);
-		if (*reinterpret_cast<const int *>(base + dropTimeOffset) != 0 || actor->tics != -1)
+		if (*reinterpret_cast<const int *>(base + StaticDropTimeOffset) != 0 || tics != -1)
 			return false;
-		if (*reinterpret_cast<AActor *const *>(base + ownerOffset) != nullptr) return true;
+		if (*reinterpret_cast<AActor *const *>(base + StaticOwnerOffset) != nullptr) return true;
 	}
-	else if (tick != actorTick)
-	{
+	if (tics != -1 && tics <= 1) return false;
+	if (actor->player != nullptr || actor->state == nullptr ||
+		actor->Inventory != nullptr || actor->effects != 0 || !actor->Vel.isZero() ||
+		(actor->flags & MF_SKULLFLY) || (actor->flags2 & MF2_FLOATBOB) ||
+		(!(actor->flags & MF_NOGRAVITY) && actor->Z() > actor->floorz) ||
+		((actor->flags8 & MF8_INSCROLLSEC) && actor->Level->Scrolls.Size() != 0) ||
+		(!(actor->flags & MF_NOSECTOR) && actor->Sector != nullptr && actor->Sector->special != 0) ||
+		actor->isFrozen())
 		return false;
-	}
-	return actor->player == nullptr && actor->tics == -1 && actor->state != nullptr &&
-		actor->Inventory == nullptr && actor->effects == 0 && actor->Vel.isZero() &&
-		!(actor->flags & MF_SKULLFLY) && !(actor->flags2 & MF2_FLOATBOB) &&
-		((actor->flags & MF_NOGRAVITY) || actor->Z() <= actor->floorz) &&
-		(!(actor->flags8 & MF8_INSCROLLSEC) || actor->Level->Scrolls.Size() == 0) &&
-		((actor->flags & MF_NOSECTOR) || actor->Sector == nullptr || actor->Sector->special == 0) &&
-		!actor->isFrozen();
+	if (tics == -1) return true;
+	// The same but animated (MAP01's 44 fires): between two of its frames a tic only counts down.
+	// Nothing alive, and nothing that Tick changes in other ways.
+	if ((actor->flags & (MF_SHOOTABLE | MF_MISSILE | MF_STEALTH | MF_UNMORPHED)) ||
+		(actor->flags3 & MF3_ISMONSTER) || (actor->flags4 & MF4_VFRICTION) ||
+		actor->PoisonDurationReceived != 0 || actor->state->GetCanRaise())
+		return false;
+	actor->tics = tics - 1;
+	return true;
 }
 #endif
 

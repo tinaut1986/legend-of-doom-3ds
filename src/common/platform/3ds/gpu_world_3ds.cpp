@@ -54,6 +54,9 @@
 
 CVAR(Bool, lod3ds_gpu_world, true, 0)
 CVAR(String, lod3ds_gpu_world_stats, "", CVAR_NOSAVE)
+// Walls and flats keep their vertices between frames (the geometry cache below); off, all are
+// built again every frame, to compare.
+CVAR(Bool, lod3ds_gpu_retained, true, 0)
 // Stereo 3D with the 3D slider (P3); off draws one image whatever the slider says.
 CVAR(Bool, lod3ds_stereo, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 #if LOD3DS_DEBUG_TOOLS
@@ -126,7 +129,105 @@ std::unordered_map<FGameTexture *, F3DSGpuTexture *> SpriteTextureCache;
 std::vector<FBatch> Batches;
 size_t BatchesUsed;
 
+// The geometry cache. A wall or a flat keeps its vertices in the GPU's memory
+// (I_3DSGpuStaticAlloc) with what they were made from; a frame only checks that nothing of that
+// changed and queues their indices. The light follows the camera, so the vertex shader works it
+// out. What changed is written again: into its other copy, because the GPU may still be reading
+// the one it drew last frame.
+struct FPiece
+{
+	FGameTexture *Texture;
+	uint16_t First[2];  // First[1] is 0xffff until the piece changes for the first time
+	uint16_t Count;     // vertices
+	uint8_t Current;    // which First is drawn
+	bool Masked;
+	bool Fan;           // a flat: the centre, then the polygon's corners; else pairs bottom, top
+};
+std::vector<FPiece> Pieces;
+
+// What a sector lends to its walls and flats, compared once a frame per sector seen.
+struct FSectorKey
+{
+	double PlaneD[2];
+	float Normal[2][3];
+	float TexZ[2];
+	float Offset[2][2], Scale[2][2], Angle[2];
+	FGameTexture *Flat[2];     // animated ones resolved; nullptr for the sky
+	int LightLevel;
+	uint8_t Exterior, Cave, SkyCeiling, Unused;
+};
+struct FSectorState
+{
+	FSectorKey Key;
+	uint32_t Version;  // goes up when Key changes
+	uint32_t Frame;    // last checked
+	bool Floors;       // it has 3D floors
+};
+std::vector<FSectorState> SectorStates;
+
+struct FSideKey
+{
+	FGameTexture *Texture[3];
+	float Offset[3][2], Scale[3][2];
+	uint32_t LineFlags;
+	int16_t Light;
+	uint16_t Flags;
+};
+// The pieces of a seg's walls, or of a subsector's floor and ceiling.
+struct FSegRecord
+{
+	FSideKey Side;
+	uint32_t FrontVersion, BackVersion;
+	uint32_t FirstPiece;
+	uint32_t PieceCount;
+};
+struct FFlatRecord
+{
+	uint32_t Version[2];
+	uint32_t Piece[2]; // UINT32_MAX: nothing to draw
+};
+std::vector<FSegRecord> SegRecords;
+std::vector<FFlatRecord> FlatRecords;
+// Record of each seg and subsector, plus one; 0 none yet.
+std::vector<uint16_t> SegRecordIndex;
+std::vector<uint16_t> FlatRecordIndex;
+FString CachedMap;
+uint32_t CacheFrame;
+uint32_t CacheVersion;
+bool CacheFull;     // no room: empty the cache and take the frame again
+bool Retained;      // this frame uses the cache
+// While a record is being made: where AddWall and AddPlane put their pieces.
+struct FRecording
+{
+	uint32_t FirstPiece;   // the record's old pieces, written over when they match
+	uint32_t OldCount;
+	uint32_t Count;
+};
+FRecording *Recording;
+
+// This frame's draws of cached pieces, by texture.
+struct FItem
+{
+	uint16_t First, Count;
+	bool Fan;
+	int Next;
+};
+struct FRetainedBatch
+{
+	FGameTexture *Texture;
+	bool Masked;
+	int Head, Tail;
+	int Indices;
+};
+std::vector<FItem> Items;
+std::vector<FRetainedBatch> RetainedBatches;
+// Open-addressed: texture and mask to the index of its batch this frame.
+struct FBatchSlot { uintptr_t Key; uint32_t Frame; int Batch; };
+FBatchSlot BatchSlots[256];
+uint32_t BatchFrame;
+
 // Rolling averages for lod3ds_gpu_world_stats.
+uint32_t StatBuilt;
 uint64_t StatTicks;
 uint32_t StatFrames;
 uint32_t StatVertices;
@@ -286,6 +387,56 @@ bool BlackCaveCeiling(const sector_t *sector)
 	return true;
 }
 
+// The vertices of the next piece of the record being made: the same piece's other copy when it
+// has as many, else new ones. nullptr when the cache is full.
+FVertex *RecordPiece(FGameTexture *texture, int count, bool masked, bool fan)
+{
+	++StatBuilt;
+	const uint32_t index = Recording->FirstPiece + Recording->Count;
+	if (Recording->Count < Recording->OldCount && Pieces[index].Count == count)
+	{
+		FPiece &piece = Pieces[index];
+		const int other = piece.Current ^ 1;
+		if (piece.First[other] == 0xffff)
+		{
+			const int first = I_3DSGpuStaticAlloc(count);
+			if (first < 0) { CacheFull = true; return nullptr; }
+			piece.First[other] = uint16_t(first);
+		}
+		piece.Current = uint8_t(other);
+		piece.Texture = texture;
+		piece.Masked = masked;
+		piece.Fan = fan;
+		++Recording->Count;
+		I_3DSGpuStaticWritten(piece.First[other], count);
+		return I_3DSGpuStaticVertices() + piece.First[other];
+	}
+	if (Recording->Count < Recording->OldCount || index != Pieces.size())
+	{
+		// The record's shape changed: its pieces move to the end of the list.
+		const uint32_t first = uint32_t(Pieces.size());
+		for (uint32_t i = 0; i < Recording->Count; ++i)
+		{
+			const FPiece copy = Pieces[Recording->FirstPiece + i];
+			Pieces.push_back(copy);
+		}
+		Recording->FirstPiece = first;
+		Recording->OldCount = 0;
+	}
+	const int first = I_3DSGpuStaticAlloc(count);
+	if (first < 0) { CacheFull = true; return nullptr; }
+	Pieces.push_back(FPiece{ texture, { uint16_t(first), 0xffff }, uint16_t(count), 0, masked, fan });
+	++Recording->Count;
+	I_3DSGpuStaticWritten(first, count);
+	return I_3DSGpuStaticVertices() + first;
+}
+
+// A cached vertex's light, for the vertex shader (gpu_3ds.h).
+uint32_t RetainedLight(int lightLevel, bool exterior)
+{
+	return I_3DSGpuColor(uint8_t(std::clamp(lightLevel, 0, 255)), exterior ? 255 : 0, 0, 0);
+}
+
 FGameTexture *PartTexture(const side_t *side, int part)
 {
 	const FTextureID id = side->GetTexture(part);
@@ -304,8 +455,8 @@ void AddWall(FGameTexture *gameTexture, const DVector2 &a, const DVector2 &b,
 	FFace *face = nullptr)
 {
 	if (topA <= bottomA && topB <= bottomB) return;
-	F3DSGpuTexture *texture = GpuTexture(gameTexture);
-	if (texture == nullptr) return;
+	F3DSGpuTexture *texture = Recording != nullptr ? nullptr : GpuTexture(gameTexture);
+	if (texture == nullptr && Recording == nullptr) return;
 	const double width = gameTexture->GetDisplayWidth() / side->GetTextureXScale(part);
 	const double height = gameTexture->GetDisplayHeight() / side->GetTextureYScale(part);
 	if (width <= 0 || height <= 0) return;
@@ -313,9 +464,8 @@ void AddWall(FGameTexture *gameTexture, const DVector2 &a, const DVector2 &b,
 	const double yOffset = side->GetTextureYOffset(part);
 	auto t = [&](double z) { return static_cast<float>(1.0 - (topRef - z + yOffset) / height); };
 
-	if (face != nullptr) face->Texture = texture;
-	std::vector<FVertex> &out = face != nullptr ? face->Vertices : BatchFor(texture, masked);
 	const int pieces = std::clamp(static_cast<int>(std::ceil(length / WallPiece)), 1, 16);
+	const uint32_t retainedLight = RetainedLight(lightLevel, exterior);
 	auto edge = [&](int i, FVertex &bottom, FVertex &top)
 	{
 		const double f = static_cast<double>(i) / pieces;
@@ -323,10 +473,20 @@ void AddWall(FGameTexture *gameTexture, const DVector2 &a, const DVector2 &b,
 		const double low = bottomA + (bottomB - bottomA) * f;
 		const double high = topA + (topB - topA) * f;
 		const float s = float((u0 + length * f) / width);
-		const uint32_t color = VertexColor(p.X, p.Y, lightLevel, exterior);
+		const uint32_t color = Recording != nullptr ? retainedLight :
+			VertexColor(p.X, p.Y, lightLevel, exterior);
 		bottom = FVertex{ float(p.X), float(p.Y), float(low), s, t(low), color };
 		top = FVertex{ float(p.X), float(p.Y), float(high), s, t(high), color };
 	};
+	if (Recording != nullptr)
+	{
+		FVertex *out = RecordPiece(gameTexture, (pieces + 1) * 2, masked, false);
+		if (out == nullptr) return;
+		for (int i = 0; i <= pieces; ++i) edge(i, out[i * 2], out[i * 2 + 1]);
+		return;
+	}
+	if (face != nullptr) face->Texture = texture;
+	std::vector<FVertex> &out = face != nullptr ? face->Vertices : BatchFor(texture, masked);
 	FVertex bottomLeft, topLeft, bottomRight, topRight;
 	edge(0, bottomLeft, topLeft);
 	for (int i = 1; i <= pieces; ++i)
@@ -352,8 +512,8 @@ void AddPlane(const subsector_t *sub, const secplane_t &plane, FTextureID id, co
 	if (!id.isValid() || id == skyflatnum) return;
 	FGameTexture *gameTexture = TexMan.GetGameTexture(id, true);
 	if (gameTexture == nullptr || !gameTexture->isValid()) return;
-	F3DSGpuTexture *texture = GpuTexture(gameTexture);
-	if (texture == nullptr || sub->numlines < 3) return;
+	F3DSGpuTexture *texture = Recording != nullptr ? nullptr : GpuTexture(gameTexture);
+	if ((texture == nullptr && Recording == nullptr) || sub->numlines < 3) return;
 	const double width = gameTexture->GetDisplayWidth();
 	const double height = gameTexture->GetDisplayHeight();
 	if (width <= 0 || height <= 0) return;
@@ -370,7 +530,8 @@ void AddPlane(const subsector_t *sub, const secplane_t &plane, FTextureID id, co
 		const double u = ((cosine * u0 - sine * v0) * 64.0 / width + offsetU) * scaleU;
 		const double vv = ((sine * u0 + cosine * v0) * 64.0 / height + offsetV) * scaleV;
 		return FVertex{ float(x), float(y), float(plane.ZatPoint(DVector2(x, y))),
-			float(u), float(-vv), VertexColor(x, y, lightLevel, exterior) };
+			float(u), float(-vv), Recording != nullptr ? RetainedLight(lightLevel, exterior) :
+				VertexColor(x, y, lightLevel, exterior) };
 	};
 	// A fan from the polygon's centre, so that its middle is lit at its own depth too.
 	double cx = 0, cy = 0;
@@ -380,6 +541,15 @@ void AddPlane(const subsector_t *sub, const secplane_t &plane, FTextureID id, co
 		cy += sub->firstline[i].v1->fY();
 	}
 	const FVertex centre = vertex(cx / sub->numlines, cy / sub->numlines);
+	if (Recording != nullptr)
+	{
+		FVertex *out = RecordPiece(gameTexture, int(sub->numlines) + 1, false, true);
+		if (out == nullptr) return;
+		*out++ = centre;
+		for (uint32_t i = 0; i < sub->numlines; ++i)
+			*out++ = vertex(sub->firstline[i].v1->fX(), sub->firstline[i].v1->fY());
+		return;
+	}
 	if (face != nullptr) face->Texture = texture;
 	std::vector<FVertex> &out = face != nullptr ? face->Vertices : BatchFor(texture);
 	FVertex previous = vertex(sub->firstline[0].v1->fX(), sub->firstline[0].v1->fY());
@@ -497,6 +667,12 @@ void AddFFloorSides(const seg_t *seg, const sector_t *owner, const sector_t *oth
 	}
 }
 
+void AddSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b, double along,
+	int lightLevel, bool exterior);
+bool QueueSegWalls(const seg_t *seg);
+
+void AddFacingSeg(const seg_t *seg);
+
 void AddSeg(const seg_t *seg, const DVector2 &eye)
 {
 	const side_t *side = seg->sidedef;
@@ -508,6 +684,18 @@ void AddSeg(const seg_t *seg, const DVector2 &eye)
 	// Only the side facing the eye: the front side is on the right of v1 -> v2.
 	const DVector2 delta = b - a;
 	if (delta.X * (eye.Y - a.Y) - delta.Y * (eye.X - a.X) > 0) return;
+	AddFacingSeg(seg);
+}
+
+void AddFacingSeg(const seg_t *seg)
+{
+	// The cached walls; the sides of 3D floors are made every frame.
+	if (Retained && !QueueSegWalls(seg)) return;
+	const side_t *side = seg->sidedef;
+	const line_t *line = seg->linedef;
+	const sector_t *front = seg->frontsector;
+	const DVector2 a(seg->v1->fX(), seg->v1->fY());
+	const DVector2 b(seg->v2->fX(), seg->v2->fY());
 
 	// u: distance along the sidedef from its own start, plus its offset.
 	const vertex_t *sideStart = line->sidedef[0] == side ? line->v1 : line->v2;
@@ -519,7 +707,16 @@ void AddSeg(const seg_t *seg, const DVector2 &eye)
 		AddFFloorSides(seg, front, seg->backsector, a, b, along, lightLevel, exterior, true);
 	if (seg->backsector != nullptr && seg->backsector->e->XFloor.ffloors.Size() != 0)
 		AddFFloorSides(seg, seg->backsector, front, a, b, along, lightLevel, exterior, false);
+	if (!Retained) AddSegWalls(seg, a, b, along, lightLevel, exterior);
+}
 
+// The seg's walls, without the 3D floors' sides.
+void AddSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b, double along,
+	int lightLevel, bool exterior)
+{
+	const side_t *side = seg->sidedef;
+	const line_t *line = seg->linedef;
+	const sector_t *front = seg->frontsector;
 	const double frontFloorA = front->floorplane.ZatPoint(seg->v1);
 	const double frontFloorB = front->floorplane.ZatPoint(seg->v2);
 	const double frontCeilA = front->ceilingplane.ZatPoint(seg->v1);
@@ -602,6 +799,231 @@ void AddSeg(const seg_t *seg, const DVector2 &eye)
 	}
 }
 
+// The sector's state for this frame, its version raised if anything its walls and flats are made
+// from changed.
+const FSectorState &SectorState(const sector_t *sector)
+{
+	FSectorState &state = SectorStates[sector->Index()];
+	if (state.Frame == CacheFrame) return state;
+	state.Frame = CacheFrame;
+	state.Floors = sector->e->XFloor.ffloors.Size() != 0;
+	FSectorKey key;
+	std::memset(&key, 0, sizeof(key));
+	const secplane_t *planes[2] = { &sector->floorplane, &sector->ceilingplane };
+	key.Cave = BlackCave(sector);
+	for (int which = 0; which < 2; ++which)
+	{
+		key.PlaneD[which] = planes[which]->fD();
+		key.Normal[which][0] = float(planes[which]->normal.X);
+		key.Normal[which][1] = float(planes[which]->normal.Y);
+		key.Normal[which][2] = float(planes[which]->fC());
+		key.TexZ[which] = float(sector->GetPlaneTexZ(which));
+		key.Offset[which][0] = float(sector->GetXOffset(which));
+		key.Offset[which][1] = float(sector->GetYOffset(which));
+		key.Scale[which][0] = float(sector->GetXScale(which));
+		key.Scale[which][1] = float(sector->GetYScale(which));
+		key.Angle[which] = float(sector->GetAngle(which).Degrees);
+		const FTextureID id = which == sector_t::ceiling && key.Cave && BlackCaveCeiling(sector) ?
+			BlackFlat() : sector->GetTexture(which);
+		if (id.isValid() && id != skyflatnum) key.Flat[which] = TexMan.GetGameTexture(id, true);
+	}
+	key.LightLevel = sector->lightlevel;
+	key.Exterior = Exterior(sector);
+	key.SkyCeiling = sector->GetTexture(sector_t::ceiling) == skyflatnum;
+	if (state.Version == 0 || std::memcmp(&key, &state.Key, sizeof(key)) != 0)
+	{
+		state.Key = key;
+		state.Version = ++CacheVersion;
+	}
+	return state;
+}
+
+void QueuePiece(const FPiece &piece)
+{
+	const uintptr_t key = reinterpret_cast<uintptr_t>(piece.Texture) | (piece.Masked ? 1u : 0u);
+	unsigned slot = unsigned((key >> 4) ^ (key >> 12) ^ key) & 255u;
+	while (BatchSlots[slot].Frame == BatchFrame && BatchSlots[slot].Key != key)
+		slot = (slot + 1) & 255u;
+	if (BatchSlots[slot].Frame != BatchFrame)
+	{
+		if (RetainedBatches.size() >= 255) return;
+		BatchSlots[slot] = FBatchSlot{ key, BatchFrame, int(RetainedBatches.size()) };
+		RetainedBatches.push_back(FRetainedBatch{ piece.Texture, piece.Masked, -1, -1, 0 });
+	}
+	FRetainedBatch &batch = RetainedBatches[BatchSlots[slot].Batch];
+	const int item = int(Items.size());
+	Items.push_back(FItem{ piece.First[piece.Current], piece.Count, piece.Fan, -1 });
+	if (batch.Tail >= 0) Items[batch.Tail].Next = item;
+	else batch.Head = item;
+	batch.Tail = item;
+	batch.Indices += piece.Fan ? (piece.Count - 1) * 3 : (piece.Count / 2 - 1) * 6;
+}
+
+// Returns whether either side of the seg has 3D floors.
+bool QueueSegWalls(const seg_t *seg)
+{
+	const side_t *side = seg->sidedef;
+	const sector_t *front = seg->frontsector;
+	const FSectorState &frontState = SectorState(front);
+	const uint32_t frontVersion = frontState.Version;
+	bool floors = frontState.Floors;
+	uint32_t backVersion = 0;
+	if (seg->backsector != nullptr)
+	{
+		const FSectorState &backState = SectorState(seg->backsector);
+		backVersion = backState.Version;
+		floors |= backState.Floors;
+	}
+	FSideKey key;
+	std::memset(&key, 0, sizeof(key));
+	for (int part = 0; part < 3; ++part)
+	{
+		key.Texture[part] = PartTexture(side, part);
+		if (key.Texture[part] == nullptr) continue;
+		key.Offset[part][0] = float(side->GetTextureXOffset(part));
+		key.Offset[part][1] = float(side->GetTextureYOffset(part));
+		key.Scale[part][0] = float(side->GetTextureXScale(part));
+		key.Scale[part][1] = float(side->GetTextureYScale(part));
+	}
+	key.LineFlags = seg->linedef->flags;
+	key.Light = side->Light;
+	key.Flags = side->Flags;
+
+	uint16_t &index = SegRecordIndex[seg->Index()];
+	if (index == 0)
+	{
+		if (SegRecords.size() >= 65535) { CacheFull = true; return floors; }
+		SegRecords.push_back(FSegRecord{});
+		index = uint16_t(SegRecords.size());
+		SegRecords.back().FrontVersion = 0;
+	}
+	FSegRecord &record = SegRecords[index - 1];
+	if (record.FrontVersion != frontVersion || record.BackVersion != backVersion ||
+		std::memcmp(&key, &record.Side, sizeof(key)) != 0)
+	{
+		const line_t *line = seg->linedef;
+		const DVector2 a(seg->v1->fX(), seg->v1->fY());
+		const DVector2 b(seg->v2->fX(), seg->v2->fY());
+		const vertex_t *sideStart = line->sidedef[0] == side ? line->v1 : line->v2;
+		const double along = (a - DVector2(sideStart->fX(), sideStart->fY())).Length();
+		FRecording recording{ record.PieceCount != 0 ? record.FirstPiece : uint32_t(Pieces.size()),
+			record.PieceCount, 0 };
+		Recording = &recording;
+		AddSegWalls(seg, a, b, along, side->GetLightLevel(false, front->lightlevel), Exterior(front));
+		Recording = nullptr;
+		if (CacheFull) return floors;
+		record.Side = key;
+		record.FrontVersion = frontVersion;
+		record.BackVersion = backVersion;
+		record.FirstPiece = recording.FirstPiece;
+		record.PieceCount = recording.Count;
+	}
+	for (uint32_t i = 0; i < record.PieceCount; ++i) QueuePiece(Pieces[record.FirstPiece + i]);
+	return floors;
+}
+
+void QueueFlats(const subsector_t *sub, const sector_t *sector, const DVector3 &eye)
+{
+	const FSectorState &state = SectorState(sector);
+	uint16_t &index = FlatRecordIndex[sub->Index()];
+	if (index == 0)
+	{
+		if (FlatRecords.size() >= 65535) { CacheFull = true; return; }
+		FlatRecords.push_back(FFlatRecord{ { 0, 0 }, { UINT32_MAX, UINT32_MAX } });
+		index = uint16_t(FlatRecords.size());
+	}
+	FFlatRecord &record = FlatRecords[index - 1];
+	for (int which = 0; which < 2; ++which)
+	{
+		if (state.Key.Flat[which] == nullptr) continue;
+		const secplane_t &plane = which == sector_t::floor ? sector->floorplane : sector->ceilingplane;
+		const double planeZ = plane.ZatPoint(eye.XY());
+		if (which == sector_t::floor ? eye.Z <= planeZ : eye.Z >= planeZ) continue;
+		if (record.Version[which] != state.Version)
+		{
+			FRecording recording{ record.Piece[which] != UINT32_MAX ? record.Piece[which] :
+				uint32_t(Pieces.size()), record.Piece[which] != UINT32_MAX ? 1u : 0u, 0 };
+			const FTextureID texture = which == sector_t::ceiling && state.Key.Cave &&
+				BlackCaveCeiling(sector) ? BlackFlat() : sector->GetTexture(which);
+			Recording = &recording;
+			AddPlane(sub, plane, texture, sector, which, sector->lightlevel, state.Key.Exterior != 0);
+			Recording = nullptr;
+			if (CacheFull) return;
+			record.Piece[which] = recording.Count != 0 ? recording.FirstPiece : UINT32_MAX;
+			record.Version[which] = state.Version;
+		}
+		if (record.Piece[which] != UINT32_MAX) QueuePiece(Pieces[record.Piece[which]]);
+	}
+}
+
+void EmptyCache(const FLevelLocals *level)
+{
+	I_3DSGpuStaticReset();
+	Pieces.clear();
+	SegRecords.clear();
+	FlatRecords.clear();
+	SegRecordIndex.assign(level->segs.Size(), 0);
+	FlatRecordIndex.assign(level->subsectors.Size(), 0);
+	SectorStates.assign(level->sectors.Size(), FSectorState{});
+	CachedMap = level->MapName;
+	CacheFull = false;
+}
+
+// Every frame, before its geometry: the cache belongs to this level, and has room to start.
+void BeginRetained(const FLevelLocals *level)
+{
+	Retained = lod3ds_gpu_retained && I_3DSGpuStaticReady();
+	if (!Retained) return;
+	if (CacheFull || SegRecordIndex.size() != level->segs.Size() ||
+		FlatRecordIndex.size() != level->subsectors.Size() ||
+		SectorStates.size() != level->sectors.Size() || CachedMap.CompareNoCase(level->MapName) != 0)
+		EmptyCache(level);
+	++CacheFrame;
+	++BatchFrame;
+	Items.clear();
+	RetainedBatches.clear();
+}
+
+// The frame's cached pieces, as index lists by texture.
+uint32_t QueueRetained()
+{
+	uint32_t vertices = 0;
+	for (const FRetainedBatch &batch : RetainedBatches)
+	{
+		F3DSGpuTexture *texture = GpuTexture(batch.Texture);
+		uint16_t *out = I_3DSGpuWorldQueueIndexed(texture, batch.Indices, batch.Masked);
+		if (out == nullptr) continue;
+		for (int i = batch.Head; i >= 0; i = Items[i].Next)
+		{
+			const FItem &item = Items[i];
+			const unsigned first = item.First;
+			vertices += item.Count;
+			if (item.Fan)
+			{
+				const unsigned corners = item.Count - 1u;
+				for (unsigned c = 0; c < corners; ++c)
+				{
+					*out++ = uint16_t(first);
+					*out++ = uint16_t(first + 1 + c);
+					*out++ = uint16_t(first + 1 + (c + 1 == corners ? 0 : c + 1));
+				}
+				continue;
+			}
+			// Pairs bottom, top.
+			for (unsigned v = first; v + 2 < first + item.Count; v += 2)
+			{
+				*out++ = uint16_t(v + 1);
+				*out++ = uint16_t(v);
+				*out++ = uint16_t(v + 3);
+				*out++ = uint16_t(v + 3);
+				*out++ = uint16_t(v);
+				*out++ = uint16_t(v + 2);
+			}
+		}
+	}
+	return vertices;
+}
+
 // The sky (Level->skytexture1) as the swrenderer draws it (r_skyplane.cpp): 1024 texels around
 // the 360 degrees (the texture's width if wider), the columns running against the view angle;
 // texel row `mid` (100 for a 128-high sky: texturemid -28 + the height) on the horizon and one
@@ -674,16 +1096,18 @@ void PublishStats()
 {
 	const uint64_t now = osGetTime();
 	if (now - StatLastPublish < 1000 || StatFrames == 0) return;
-	char text[192];
+	char text[256];
 	const double ms = static_cast<double>(StatTicks) / StatFrames / (SYSCLOCK_ARM11 / 1000.0);
 	const F3DSGpuStats gpu = I_3DSGpuGetStats();
 	std::snprintf(text, sizeof(text),
-		"capture %.2f ms, %u draws, %u vertices, gpu %.2f ms, 2d gpu %u sw %u",
-		ms, StatDraws / StatFrames, StatVertices / StatFrames, I_3DSGpuLastDrawingTime(),
+		"capture %.2f ms, %lu draws, %lu vertices, %lu.%02lu built, gpu %.2f ms, vram free %u, 2d gpu %u sw %u",
+		ms, StatDraws / StatFrames, StatVertices / StatFrames, StatBuilt / StatFrames,
+		StatBuilt * 100u / StatFrames % 100u, I_3DSGpuLastDrawingTime(),
+		static_cast<unsigned>(vramSpaceFree()),
 		static_cast<unsigned>(gpu.Recorded2D), static_cast<unsigned>(gpu.Software2D));
 	lod3ds_gpu_world_stats = text;
 	StatTicks = 0;
-	StatFrames = StatVertices = StatDraws = 0;
+	StatFrames = StatVertices = StatDraws = StatBuilt = 0;
 	StatLastPublish = now;
 }
 }
@@ -782,6 +1206,11 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	if (stereo) build(rightMatrix, 1.0);
 	LightContext = FLightContext{ thread->Light.get(), viewport, ex, ey, vp.TanCos, vp.TanSin,
 		level->MapName.CompareNoCase("MAP01") == 0 };
+	const auto shade = [&](int lightLevel)
+		{ return FIXED2DBL(swrenderer::LightVisibility::LightLevelToShade(lightLevel, false, viewport)); };
+	I_3DSGpuWorldSetLight(F3DSGpuWorldLight{ float(ex), float(ey), float(vp.TanCos), float(vp.TanSin),
+		float(shade(0)), float(shade(1) - shade(0)), float(thread->Light->WallVis(1.0, false)),
+		float(MAXLIGHTVIS), float(Map01DistanceFogStart), float(Map01DistanceFogEnd) });
 	// The background: the sky's top cap where the sky band does not reach, black indoors.
 	const bool sky = LevelHasSky(level);
 	uint32_t clear = 0x000000ff;
@@ -807,13 +1236,24 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	if (sky) AddSky(level, vp, viewport);
 	const DVector2 eye2(ex, ey);
 	const DVector3 eye3(ex, ey, ez);
-	auto addSubsector = [&](const subsector_t *sub)
+	// `segs`: those the walk found facing the eye, or nullptr for all of the subsector's.
+	auto addSubsector = [&](const subsector_t *sub, const uint32_t *segs, uint32_t segCount)
 	{
 		const sector_t *sector = sub->sector;
 		if (sector == nullptr) return;
-		for (uint32_t i = 0; i < sub->numlines; ++i) AddSeg(&sub->firstline[i], eye2);
-		AddFlat(sub, sector, sector_t::floor, eye3);
-		AddFlat(sub, sector, sector_t::ceiling, eye3);
+		if (segs != nullptr)
+			for (uint32_t i = 0; i < segCount; ++i) AddFacingSeg(&level->segs[segs[i]]);
+		else
+			for (uint32_t i = 0; i < sub->numlines; ++i) AddSeg(&sub->firstline[i], eye2);
+		if (Retained)
+		{
+			QueueFlats(sub, sector, eye3);
+		}
+		else
+		{
+			AddFlat(sub, sector, sector_t::floor, eye3);
+			AddFlat(sub, sector, sector_t::ceiling, eye3);
+		}
 		AddFFloorPlanes(sub, sector, eye3);
 	};
 	// A black cave seen at all is drawn whole. MAP01's caves have a one-unit solid 3D floor at
@@ -822,13 +1262,19 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	// so the sky showed through (2026-10-18). Each cave is two or three subsectors.
 	static std::vector<uint32_t> seen;
 	static std::vector<const sector_t *> caves;
+	auto addVisible = [&]()
+	{
 	seen.clear();
 	caves.clear();
-	for (uint32_t index : thread->OpaquePass->VisibleSubsectors())
+	const std::vector<uint32_t> &visible = thread->OpaquePass->VisibleSubsectors();
+	for (size_t n = 0; n < visible.size(); ++n)
 	{
+		const uint32_t index = visible[n];
 		if (index >= level->subsectors.Size()) continue;
 		const subsector_t *sub = &level->subsectors[index];
-		addSubsector(sub);
+		uint32_t segCount = 0;
+		const uint32_t *segs = swrenderer::RenderOpaquePass::FacingSegs(n, segCount);
+		addSubsector(sub, segs, segCount);
 		if (BlackCave(sub->sector))
 		{
 			seen.push_back(index);
@@ -842,8 +1288,20 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 		{
 			const subsector_t *sub = cave->subsectors[i];
 			const uint32_t index = uint32_t(sub - &level->subsectors[0]);
-			if (std::find(seen.begin(), seen.end(), index) == seen.end()) addSubsector(sub);
+			if (std::find(seen.begin(), seen.end(), index) == seen.end()) addSubsector(sub, nullptr, 0);
 		}
+	}
+	};
+	BeginRetained(level);
+	addVisible();
+	if (Retained && CacheFull)
+	{
+		// The cache filled up on the way: empty it and take the frame again.
+		BatchIndex.clear();
+		BatchesUsed = 0;
+		FacesUsed = 0;
+		BeginRetained(level);
+		addVisible();
 	}
 	const uint64_t sectionGeometry = svcGetSystemTick();
 	I_3DSSectionAdd("capture: geometry", sectionGeometry - sectionBegun);
@@ -886,7 +1344,7 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 
 	const uint64_t sectionSprites = svcGetSystemTick();
 	I_3DSSectionAdd("capture: sprites, sort", sectionSprites - sectionGeometry);
-	uint32_t vertices = 0;
+	uint32_t vertices = Retained ? QueueRetained() : 0;
 	for (size_t i = 0; i < BatchesUsed; ++i)
 	{
 		const FBatch &batch = Batches[i];
@@ -917,7 +1375,7 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	StatTicks += svcGetSystemTick() - start;
 	StatFrames += 1;
 	StatVertices += vertices;
-	StatDraws += static_cast<uint32_t>(BatchesUsed);
+	StatDraws += static_cast<uint32_t>(BatchesUsed + (Retained ? RetainedBatches.size() : 0));
 	PublishStats();
 }
 
