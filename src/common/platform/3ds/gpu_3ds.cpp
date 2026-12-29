@@ -247,6 +247,16 @@ u32 OutputTransferFlags()
 		GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
 }
 
+// Reading a target back to the CPU: 32-bit, whatever the screens use.
+u32 ReadbackTransferFlags()
+{
+	return GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) |
+		GX_TRANSFER_RAW_COPY(0) |
+		GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+		GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+		GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+}
+
 // Offset of texel (x, y) in a PICA tiled texture of the given width: 8x8 tiles in rows, Morton
 // order inside a tile. Row 0 is the first row in memory, sampled at t = 1 (the image top).
 inline size_t TiledOffset(int x, int y, int width)
@@ -1692,7 +1702,7 @@ bool I_3DSGpuReadTop(uint8_t *pixels, int pitchPixels, int width, int height, bo
 	// CPU cannot read the target in VRAM itself.
 	C3D_SyncDisplayTransfer(static_cast<u32 *>(TopTarget->frameBuf.colorBuf),
 		GX_BUFFER_DIM(TopHeight, TopWidth), reinterpret_cast<u32 *>(linear),
-		GX_BUFFER_DIM(TopHeight, TopWidth), OutputTransferFlags());
+		GX_BUFFER_DIM(TopHeight, TopWidth), ReadbackTransferFlags());
 	C3Di_RenderQueueWaitDone();
 	GSPGPU_InvalidateDataCache(linear, bytes);
 
@@ -1737,7 +1747,7 @@ bool I_3DSGpuWipeBegin(uint32_t durationMilliseconds)
 	GSPGPU_FlushDataCache(linear, bytes);
 	C3D_SyncDisplayTransfer(static_cast<u32 *>(TopTarget->frameBuf.colorBuf),
 		GX_BUFFER_DIM(TopHeight, TopWidth), reinterpret_cast<u32 *>(linear),
-		GX_BUFFER_DIM(TopHeight, TopWidth), OutputTransferFlags());
+		GX_BUFFER_DIM(TopHeight, TopWidth), ReadbackTransferFlags());
 	C3Di_RenderQueueWaitDone();
 	GSPGPU_InvalidateDataCache(linear, bytes);
 	uint16_t *texels = static_cast<uint16_t *>(WipeTexture.data);
