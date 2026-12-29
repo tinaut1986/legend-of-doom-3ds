@@ -646,15 +646,14 @@ EMessageAnswer BlockingMessageScreen(const char *const english[9], const char *c
 	I_3DSStartupLog(stage);
 
 	const u64 start = svcGetSystemTick();
-	int drawnSeconds = autoSeconds;
+	int drawnElapsed = 0;
 	while (aptMainLoop())
 	{
-		if (autoSeconds > 0)
-		{
-			const int left = autoSeconds - static_cast<int>((svcGetSystemTick() - start) / SYSCLOCK_ARM11);
-			if (left <= 0) return EMessageAnswer::Accept;
-			if (left != drawnSeconds) DrawMessageScreen(lines, drawnSeconds = left);
-		}
+		// Drawn again every second, with or without the countdown: the first picture, right after
+		// SDL sets the screens up, did not show on the Old 2DS (2026-12-29).
+		const int elapsed = static_cast<int>((svcGetSystemTick() - start) / SYSCLOCK_ARM11);
+		if (autoSeconds > 0 && elapsed >= autoSeconds) return EMessageAnswer::Accept;
+		if (elapsed != drawnElapsed) DrawMessageScreen(lines, autoSeconds - (drawnElapsed = elapsed));
 		hidScanInput();
 		const u32 down = hidKeysDown();
 		if (down & KEY_B) return EMessageAnswer::Exit;
