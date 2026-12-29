@@ -163,4 +163,18 @@ stereo forced 57.3 -> 59.3 fps, 7.1 -> 1.7 %.
 
 `lod3ds_walk_check 1` runs both walks every frame and `lod3ds_walk_result` prints the difference:
 flying through MAP01, MAP02, MAP03 and MAP05, no walk missed a subsector; in MAP01 about one in ten
-showed extra ones (3D floors' sides no longer hide what is behind). Not measured: the New 3DS.
+showed extra ones (3D floors' sides no longer hide what is behind).
+
+The New 3DS, same day, rebooted first, no limit, `perf/gpu-static-world` alone -> with both branches (and the
+battery and the crossfade fix). fps, standing still:
+
+| Spot | mono | stereo (forced) |
+|---|---|---|
+| MAP01 start | 185.7 -> 345.0 | 165.1 -> 199.7 |
+| MAP01 (1251, 3609), angle as warped | 263.4 -> 301.8 | 156.2 -> 163.1 |
+| same, turned 20 polls | 267.9 -> 310.0 | 166.4 -> 165.6 |
+| same, turned 40 polls | 234.5 -> 334.4 | 171.8 -> 173.5 |
+| MAP02 start | 325.2 -> 351.1 | 184.3 -> 176.6 |
+
+In stereo the GPU is the limit now, so the CPU work saved barely shows. Walking through MAP01 with the 60 fps
+limit: 60.0 fps, mono and stereo, no frame over 20 ms.
