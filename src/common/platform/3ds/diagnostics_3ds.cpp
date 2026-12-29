@@ -7476,14 +7476,30 @@ bool I_3DSStartupBlockingScreen()
 // After the restart into the game (RestartForMemory) HOME is not running until the player presses
 // HOME, and a game that ended by itself before that left the Old 2DS on a black screen (#27,
 // 2026-12-29). The console restarts into HOME instead (on the 2DS, leaving the 80 MB mode restarts
-// its firmware anyway).
+// its firmware anyway). APT answers "not found" (C880CFFA, measured) while HOME is not running.
 void I_3DSLeaveWithoutHome()
 {
 	bool home = true;
-	const Result result = APT_GetAppletInfo(APPID_HOMEMENU, nullptr, nullptr, &home, nullptr, nullptr);
+	Result result = APT_GetAppletInfo(APPID_HOMEMENU, nullptr, nullptr, &home, nullptr, nullptr);
+	const bool notFound = R_FAILED(result) && R_DESCRIPTION(result) == RD_NOT_FOUND;
 	char stage[64];
-	std::snprintf(stage, sizeof(stage), "leaving: home=%d result=%08lx", home, (unsigned long)result);
+	std::snprintf(stage, sizeof(stage), "leaving: home=%d result=%08lx", home && !notFound, (unsigned long)result);
 	I_3DSStartupLog(stage);
-	if (R_FAILED(result) || home || R_FAILED(APT_HardwareResetAsync())) return;
-	for (int i = 0; i < 100; ++i) svcSleepThread(100000000LL);
+	if (!notFound && (R_FAILED(result) || home)) return;
+	result = APT_HardwareResetAsync();
+	std::snprintf(stage, sizeof(stage), "leaving: asked reset %08lx", (unsigned long)result);
+	I_3DSStartupLog(stage);
+	if (R_FAILED(result))
+	{
+		result = nsInit();
+		if (R_SUCCEEDED(result)) result = NS_RebootSystem();
+		std::snprintf(stage, sizeof(stage), "leaving: asked ns %08lx", (unsigned long)result);
+		I_3DSStartupLog(stage);
+		if (R_FAILED(result)) return;
+	}
+	for (int i = 0; i < 100; ++i)
+	{
+		svcSleepThread(100000000LL);
+		if (i == 50) I_3DSStartupLog("leaving: still here after 5 s");
+	}
 }
