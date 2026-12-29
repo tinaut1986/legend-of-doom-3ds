@@ -102,6 +102,12 @@ shared between the eyes.
 - **`vid_rendermode 4`** (the hwrenderer through the poly backend): its poly drawers crash on
   the 3DS; its CPU side was measured with the draws dropped, see P2.2's note.
 
+- **PGO (#32)**, 2026-12-29 on the 2DS: 68 hot files (`playsim`, `rendering/swrenderer`, the VM,
+  `polyrenderer`, the GPU world, the status bar) trained over about a minute of MAP01, MAP02 and MAP05,
+  then `-fprofile-use -fprofile-partial-training`. fps without a limit, plain -> PGO: MAP01 start 106.3 -> 106.6
+  mono, 88.3 -> 89.2 stereo; (1251, 3609) turned 40 polls 107.6 -> 113.9 mono, 93.3 -> 91.3 stereo. Thinkers
+  3.87 -> 3.91 ms a tic. Code 4 % bigger. One run each: no clear gain, not adopted.
+
 ## Not yet measured
 
 - A busy overworld screen (enemies around) and a boss; moving rather than standing.
@@ -137,3 +143,38 @@ On the New 3DS the capture went from 1.2-2.8 ms to 0.46-0.85 ms. The BSP walk (1
 CPU part. 3D floors, sprites and the sky are still rebuilt every frame. Not measured:
 moving, many enemies. `lod3ds_gpu_retained` and `lod3ds_gpu_vram` switch the two parts
 live for comparisons.
+
+## The walk only for visibility (#31)
+
+Measured 2026-12-29 on the 2DS (`lod3ds_frames 2`, no limit, debug build), on top of the retained
+walls and flats. The BSP walk no longer sets up lines, planes and 3D floors for a picture the GPU
+draws (`lod3ds_fast_walk`), and hands the capture only the segs in view. The last build also had
+the cheaper check of the things at rest (`perf/idle-things`), part of the fps gain. fps, standing still:
+
+| Spot | mono | stereo forced (after) | walk ms, mono |
+|---|---|---|---|
+| MAP01 start | 60.8 -> 105.1 | 87.8 | 5.76 -> 1.61 |
+| MAP01 (1251, 3609), turned 40 polls | 66.2 -> 107.2 | 89.2 | 5.01 -> 1.79 |
+| MAP02 start | 86.2 -> 128.6 | 104.5 | not noted -> 1.23 |
+
+Walking about 11 s through MAP01 with the 60 fps limit, one run each, old walk -> new walk (both with
+the cheaper things check; the routes differ a little): mono 58.4 -> 59.3 fps, frames over 20 ms 3.4 -> 1.9 %;
+stereo forced 57.3 -> 59.3 fps, 7.1 -> 1.7 %.
+
+`lod3ds_walk_check 1` runs both walks every frame and `lod3ds_walk_result` prints the difference:
+flying through MAP01, MAP02, MAP03 and MAP05, no walk missed a subsector; in MAP01 about one in ten
+showed extra ones (3D floors' sides no longer hide what is behind).
+
+The New 3DS, same day, rebooted first, no limit, `perf/gpu-static-world` alone -> with both branches (and the
+battery and the crossfade fix). fps, standing still:
+
+| Spot | mono | stereo (forced) |
+|---|---|---|
+| MAP01 start | 185.7 -> 345.0 | 165.1 -> 199.7 |
+| MAP01 (1251, 3609), angle as warped | 263.4 -> 301.8 | 156.2 -> 163.1 |
+| same, turned 20 polls | 267.9 -> 310.0 | 166.4 -> 165.6 |
+| same, turned 40 polls | 234.5 -> 334.4 | 171.8 -> 173.5 |
+| MAP02 start | 325.2 -> 351.1 | 184.3 -> 176.6 |
+
+In stereo the GPU is the limit now, so the CPU work saved barely shows. Walking through MAP01 with the 60 fps
+limit: 60.0 fps, mono and stereo, no frame over 20 ms.

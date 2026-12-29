@@ -242,8 +242,11 @@ namespace swrenderer
 		std::unique_lock<std::mutex> start_lock(start_mutex);
 		for (int i = 0; i < numThreads; i++)
 		{
-			*Threads[i]->Viewport = *MainThread()->Viewport;
-			*Threads[i]->Light = *MainThread()->Light;
+			if (Threads[i].get() != MainThread()) // the first one is
+			{
+				*Threads[i]->Viewport = *MainThread()->Viewport;
+				*Threads[i]->Light = *MainThread()->Light;
+			}
 			Threads[i]->X1 = viewwidth * i / numThreads;
 			Threads[i]->X2 = viewwidth * (i + 1) / numThreads;
 		}

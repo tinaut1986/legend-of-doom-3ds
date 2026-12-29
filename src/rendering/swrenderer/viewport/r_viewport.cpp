@@ -254,6 +254,20 @@ namespace swrenderer
 		// longer done with trig, so it's not needed.
 		const double slopestep = viewwindow.FocalTangent / viewwindow.centerx;
 		double slope;
+#ifdef __3DS__
+		// The same angles as last frame unless the view changed: an arctangent a column.
+		static const RenderViewport *mapped;
+		static double mappedStep;
+		static int mappedWidth, mappedCentre;
+		static angle_t mappedFirst;
+		if (mapped == this && mappedStep == slopestep && mappedWidth == viewwidth &&
+			mappedCentre == viewwindow.centerx && mappedFirst == xtoviewangle[0])
+			return;
+		mapped = this;
+		mappedStep = slopestep;
+		mappedWidth = viewwidth;
+		mappedCentre = viewwindow.centerx;
+#endif
 
 		for (i = viewwindow.centerx, slope = 0; i <= viewwidth; i++, slope += slopestep)
 		{
@@ -263,6 +277,9 @@ namespace swrenderer
 		{
 			xtoviewangle[i] = 0 - xtoviewangle[viewwidth - i - 1];
 		}
+#ifdef __3DS__
+		mappedFirst = xtoviewangle[0];
+#endif
 	}
 
 	DVector2 RenderViewport::PointWorldToView(const DVector2 &worldPos) const
