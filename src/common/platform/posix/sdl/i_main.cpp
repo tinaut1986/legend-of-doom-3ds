@@ -574,9 +574,11 @@ int main (int argc, char **argv)
 	SDL_Quit();
 
 	#ifdef __3DS__
+	I_3DSStartupLog("sdl-quit-done");
 	// Keep the emergency exit path alive through SDL/gfx teardown; an earlier
 	// PICA build could otherwise wedge here after GameMain had already returned.
 	I_3DSStopExitSupervisor();
+	I_3DSLeaveWithoutHome();
 	#endif
 
 	return result;
