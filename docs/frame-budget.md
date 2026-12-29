@@ -137,3 +137,24 @@ On the New 3DS the capture went from 1.2-2.8 ms to 0.46-0.85 ms. The BSP walk (1
 CPU part. 3D floors, sprites and the sky are still rebuilt every frame. Not measured:
 moving, many enemies. `lod3ds_gpu_retained` and `lod3ds_gpu_vram` switch the two parts
 live for comparisons.
+
+## The walk only for visibility (#31)
+
+Measured 2026-12-29 on the 2DS (`lod3ds_frames 2`, no limit, debug build), on top of the retained
+walls and flats. The BSP walk no longer sets up lines, planes and 3D floors for a picture the GPU
+draws (`lod3ds_fast_walk`), and hands the capture only the segs in view. The last build also had
+the cheaper check of the things at rest (`perf/idle-things`), part of the fps gain. fps, standing still:
+
+| Spot | mono | stereo forced (after) | walk ms, mono |
+|---|---|---|---|
+| MAP01 start | 60.8 -> 105.1 | 87.8 | 5.76 -> 1.61 |
+| MAP01 (1251, 3609), turned 40 polls | 66.2 -> 107.2 | 89.2 | 5.01 -> 1.79 |
+| MAP02 start | 86.2 -> 128.6 | 104.5 | not noted -> 1.23 |
+
+Walking about 11 s through MAP01 with the 60 fps limit, one run each, old walk -> new walk (both with
+the cheaper things check; the routes differ a little): mono 58.4 -> 59.3 fps, frames over 20 ms 3.4 -> 1.9 %;
+stereo forced 57.3 -> 59.3 fps, 7.1 -> 1.7 %.
+
+`lod3ds_walk_check 1` runs both walks every frame and `lod3ds_walk_result` prints the difference:
+flying through MAP01, MAP02, MAP03 and MAP05, no walk missed a subsector; in MAP01 about one in ten
+showed extra ones (3D floors' sides no longer hide what is behind). Not measured: the New 3DS.
