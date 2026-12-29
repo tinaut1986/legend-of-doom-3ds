@@ -38,7 +38,7 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 
 | Branch | What | State |
 |---|---|---|
-| `perf/gpu-static-world` (#31) | Walls and flats kept in memory for the GPU, light in a vertex shader, textures in VRAM (`docs/frame-budget.md`) | 1.6-2.7x on the New 3DS (2026-12-29); waits for the 2DS and the owner's check |
+| `perf/gpu-static-world` (#31) | Walls and flats kept in memory for the GPU, light in a vertex shader, textures in VRAM (`docs/frame-budget.md`) | 1.6-2.7x on the New 3DS, 1.5-1.9x on the 2DS (2026-12-29); waits for the owner's check |
 | `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; waits for the owner |
 | (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 

@@ -122,7 +122,18 @@ drew the whole frame. fps, standing still:
 | same, turned 40 polls | 125.6 -> 234.5 | 73.4 -> 171.8 | 12.08 -> 4.74 |
 | MAP02 start | 153.3 -> 325.2 | 87.4 -> 184.3 | 10.64 -> 4.35 |
 
-The capture went from 1.2-2.8 ms to 0.46-0.85 ms. The BSP walk (1.0-2.7 ms) is now the largest
-CPU part. 3D floors, sprites and the sky are still rebuilt every frame. Not measured: the
-Old 3DS, moving, many enemies. `lod3ds_gpu_retained` and `lod3ds_gpu_vram` switch the two parts
+The 2DS, 2026-12-29 (mono, `lod3ds_frames 2` = no 60 fps limit), same spots:
+
+| Spot | fps | capture ms | GPU ms |
+|---|---|---|---|
+| MAP01 start | 41.5 -> 60.8 | 5.97 -> 2.10 | 3.89 -> 2.34 |
+| MAP01 (1251, 3609), angle as warped | 55.6 -> 85.3 | 2.76 -> 1.32 | 6.92 -> 3.10 |
+| same, turned 40 polls | 42.9 -> 66.2 | 4.68 -> 1.79 | 6.61 -> 2.62 |
+| MAP02 start | 44.7 -> 86.2 | 8.19 -> 1.94 | 6.70 -> 3.26 |
+
+With the normal 60 fps limit: MAP01 start 41.5 -> 54.8, turned 40 polls 42.9 -> 55.7.
+
+On the New 3DS the capture went from 1.2-2.8 ms to 0.46-0.85 ms. The BSP walk (1.0-2.7 ms) is now the largest
+CPU part. 3D floors, sprites and the sky are still rebuilt every frame. Not measured:
+moving, many enemies. `lod3ds_gpu_retained` and `lod3ds_gpu_vram` switch the two parts
 live for comparisons.
