@@ -44,7 +44,7 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 | `perf/bsp-walk` (#31) | The BSP walk only works out visibility when the GPU draws (`docs/frame-budget.md`). Cut from `perf/gpu-static-world` | 2DS 1.5-1.7x with `perf/idle-things` (2026-12-29); New 3DS 1.1-1.9x mono, about the same in stereo except MAP01 start (1.2x); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
 | `perf/idle-things` | Cheaper check of the things at rest; animated ones only count down between frames | 2DS thinkers 4.36 -> 3.5-3.9 ms a tic in MAP01, two builds (2026-12-29); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
 | `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; merged into `release/v0.3.3` 2026-12-29 on the owner's word |
-| `fix/low-memory-restart` (#27) | A console in a smaller memory mode restarts by itself, once | the jump into the game and quitting after it work on the Old 2DS and the New 3DS (forced); waits for the owner's OK to merge |
+| `fix/low-memory-restart` (#27) | A console in a smaller memory mode restarts by itself, once | the jump into the game and quitting after it work on the Old 2DS and the New 3DS (forced); merged into `release/v0.4.1` 2026-12-29 on the owner's word |
 | (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
