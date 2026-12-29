@@ -44,7 +44,7 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 | `perf/bsp-walk` (#31) | The BSP walk only works out visibility when the GPU draws (`docs/frame-budget.md`). Cut from `perf/gpu-static-world` | 2DS 1.5-1.7x with `perf/idle-things` (2026-12-29); New 3DS 1.1-1.9x mono, about the same in stereo except MAP01 start (1.2x); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
 | `perf/idle-things` | Cheaper check of the things at rest; animated ones only count down between frames | 2DS thinkers 4.36 -> 3.5-3.9 ms a tic in MAP01, two builds (2026-12-29); merged into `release/v0.3.3` 2026-12-29 on the owner's word |
 | `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; merged into `release/v0.3.3` 2026-12-29 on the owner's word |
-| `fix/low-memory-restart` (#27) | A console in a smaller memory mode restarts by itself, once | the jump into the game works on the Old 2DS (forced); New 3DS not tried yet; waits for the owner's OK to merge |
+| `fix/low-memory-restart` (#27) | A console in a smaller memory mode restarts by itself, once | the jump into the game and quitting after it work on the Old 2DS (forced); New 3DS not tried yet; waits for the owner's OK to merge |
 | (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
@@ -828,6 +828,9 @@ dungeon, a boss, `hardware-safe`, the Old 3DS.
   otherwise has them loaded. With the same list the jump works. A full restart
   (`APT_HardwareResetAsync`) is left for when NS refuses. One try, with `memory-restart.txt` as the marker, because a console
   that came back low would otherwise restart for ever. Not tried from a real 64 MB start (forced only).
+  After the jump HOME is not running until the player presses HOME (`APT_GetAppletInfo` answers
+  C880CFFA, not found), and quitting from inside the game froze the 2DS on black: the game now restarts
+  the console in that case (`I_3DSLeaveWithoutHome`), checked twice there.
 - **2026-10-19** Messages: GZDoom appends a message without a final newline to the previous one, and
   the port's translation dropped the newline, so in Spanish nearly every pickup message (the rupees')
   piled onto one line; each message now ends its line, and `con_notifylines` (4) drops the oldest.
