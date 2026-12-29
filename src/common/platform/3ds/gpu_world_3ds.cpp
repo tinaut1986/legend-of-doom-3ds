@@ -161,6 +161,7 @@ struct FSectorState
 	FSectorKey Key;
 	uint32_t Version;  // goes up when Key changes
 	uint32_t Frame;    // last checked
+	bool Floors;       // it has 3D floors
 };
 std::vector<FSectorState> SectorStates;
 
@@ -668,7 +669,9 @@ void AddFFloorSides(const seg_t *seg, const sector_t *owner, const sector_t *oth
 
 void AddSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b, double along,
 	int lightLevel, bool exterior);
-void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b);
+bool QueueSegWalls(const seg_t *seg);
+
+void AddFacingSeg(const seg_t *seg);
 
 void AddSeg(const seg_t *seg, const DVector2 &eye)
 {
@@ -681,13 +684,18 @@ void AddSeg(const seg_t *seg, const DVector2 &eye)
 	// Only the side facing the eye: the front side is on the right of v1 -> v2.
 	const DVector2 delta = b - a;
 	if (delta.X * (eye.Y - a.Y) - delta.Y * (eye.X - a.X) > 0) return;
-	const bool floors = front->e->XFloor.ffloors.Size() != 0 ||
-		(seg->backsector != nullptr && seg->backsector->e->XFloor.ffloors.Size() != 0);
-	if (Retained)
-	{
-		QueueSegWalls(seg, a, b);
-		if (!floors) return;
-	}
+	AddFacingSeg(seg);
+}
+
+void AddFacingSeg(const seg_t *seg)
+{
+	// The cached walls; the sides of 3D floors are made every frame.
+	if (Retained && !QueueSegWalls(seg)) return;
+	const side_t *side = seg->sidedef;
+	const line_t *line = seg->linedef;
+	const sector_t *front = seg->frontsector;
+	const DVector2 a(seg->v1->fX(), seg->v1->fY());
+	const DVector2 b(seg->v2->fX(), seg->v2->fY());
 
 	// u: distance along the sidedef from its own start, plus its offset.
 	const vertex_t *sideStart = line->sidedef[0] == side ? line->v1 : line->v2;
@@ -798,6 +806,7 @@ const FSectorState &SectorState(const sector_t *sector)
 	FSectorState &state = SectorStates[sector->Index()];
 	if (state.Frame == CacheFrame) return state;
 	state.Frame = CacheFrame;
+	state.Floors = sector->e->XFloor.ffloors.Size() != 0;
 	FSectorKey key;
 	std::memset(&key, 0, sizeof(key));
 	const secplane_t *planes[2] = { &sector->floorplane, &sector->ceilingplane };
@@ -850,12 +859,21 @@ void QueuePiece(const FPiece &piece)
 	batch.Indices += piece.Fan ? (piece.Count - 1) * 3 : (piece.Count / 2 - 1) * 6;
 }
 
-void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b)
+// Returns whether either side of the seg has 3D floors.
+bool QueueSegWalls(const seg_t *seg)
 {
 	const side_t *side = seg->sidedef;
 	const sector_t *front = seg->frontsector;
-	const uint32_t frontVersion = SectorState(front).Version;
-	const uint32_t backVersion = seg->backsector != nullptr ? SectorState(seg->backsector).Version : 0;
+	const FSectorState &frontState = SectorState(front);
+	const uint32_t frontVersion = frontState.Version;
+	bool floors = frontState.Floors;
+	uint32_t backVersion = 0;
+	if (seg->backsector != nullptr)
+	{
+		const FSectorState &backState = SectorState(seg->backsector);
+		backVersion = backState.Version;
+		floors |= backState.Floors;
+	}
 	FSideKey key;
 	std::memset(&key, 0, sizeof(key));
 	for (int part = 0; part < 3; ++part)
@@ -874,7 +892,7 @@ void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b)
 	uint16_t &index = SegRecordIndex[seg->Index()];
 	if (index == 0)
 	{
-		if (SegRecords.size() >= 65535) { CacheFull = true; return; }
+		if (SegRecords.size() >= 65535) { CacheFull = true; return floors; }
 		SegRecords.push_back(FSegRecord{});
 		index = uint16_t(SegRecords.size());
 		SegRecords.back().FrontVersion = 0;
@@ -884,6 +902,8 @@ void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b)
 		std::memcmp(&key, &record.Side, sizeof(key)) != 0)
 	{
 		const line_t *line = seg->linedef;
+		const DVector2 a(seg->v1->fX(), seg->v1->fY());
+		const DVector2 b(seg->v2->fX(), seg->v2->fY());
 		const vertex_t *sideStart = line->sidedef[0] == side ? line->v1 : line->v2;
 		const double along = (a - DVector2(sideStart->fX(), sideStart->fY())).Length();
 		FRecording recording{ record.PieceCount != 0 ? record.FirstPiece : uint32_t(Pieces.size()),
@@ -891,7 +911,7 @@ void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b)
 		Recording = &recording;
 		AddSegWalls(seg, a, b, along, side->GetLightLevel(false, front->lightlevel), Exterior(front));
 		Recording = nullptr;
-		if (CacheFull) return;
+		if (CacheFull) return floors;
 		record.Side = key;
 		record.FrontVersion = frontVersion;
 		record.BackVersion = backVersion;
@@ -899,6 +919,7 @@ void QueueSegWalls(const seg_t *seg, const DVector2 &a, const DVector2 &b)
 		record.PieceCount = recording.Count;
 	}
 	for (uint32_t i = 0; i < record.PieceCount; ++i) QueuePiece(Pieces[record.FirstPiece + i]);
+	return floors;
 }
 
 void QueueFlats(const subsector_t *sub, const sector_t *sector, const DVector3 &eye)
@@ -1215,11 +1236,15 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	if (sky) AddSky(level, vp, viewport);
 	const DVector2 eye2(ex, ey);
 	const DVector3 eye3(ex, ey, ez);
-	auto addSubsector = [&](const subsector_t *sub)
+	// `segs`: those the walk found facing the eye, or nullptr for all of the subsector's.
+	auto addSubsector = [&](const subsector_t *sub, const uint32_t *segs, uint32_t segCount)
 	{
 		const sector_t *sector = sub->sector;
 		if (sector == nullptr) return;
-		for (uint32_t i = 0; i < sub->numlines; ++i) AddSeg(&sub->firstline[i], eye2);
+		if (segs != nullptr)
+			for (uint32_t i = 0; i < segCount; ++i) AddFacingSeg(&level->segs[segs[i]]);
+		else
+			for (uint32_t i = 0; i < sub->numlines; ++i) AddSeg(&sub->firstline[i], eye2);
 		if (Retained)
 		{
 			QueueFlats(sub, sector, eye3);
@@ -1241,11 +1266,15 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 	{
 	seen.clear();
 	caves.clear();
-	for (uint32_t index : thread->OpaquePass->VisibleSubsectors())
+	const std::vector<uint32_t> &visible = thread->OpaquePass->VisibleSubsectors();
+	for (size_t n = 0; n < visible.size(); ++n)
 	{
+		const uint32_t index = visible[n];
 		if (index >= level->subsectors.Size()) continue;
 		const subsector_t *sub = &level->subsectors[index];
-		addSubsector(sub);
+		uint32_t segCount = 0;
+		const uint32_t *segs = swrenderer::RenderOpaquePass::FacingSegs(n, segCount);
+		addSubsector(sub, segs, segCount);
 		if (BlackCave(sub->sector))
 		{
 			seen.push_back(index);
@@ -1259,7 +1288,7 @@ void I_3DSGpuWorldCapture(swrenderer::RenderThread *thread)
 		{
 			const subsector_t *sub = cave->subsectors[i];
 			const uint32_t index = uint32_t(sub - &level->subsectors[0]);
-			if (std::find(seen.begin(), seen.end(), index) == seen.end()) addSubsector(sub);
+			if (std::find(seen.begin(), seen.end(), index) == seen.end()) addSubsector(sub, nullptr, 0);
 		}
 	}
 	};
