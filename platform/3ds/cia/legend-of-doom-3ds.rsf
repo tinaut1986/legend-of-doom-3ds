@@ -126,13 +126,36 @@ SystemControlInfo:
   SaveDataSize: 0KB
   RemasterVersion: 1
   StackSize: 0x80000
+  # Every module a game can find running when HOME started it, as in Sonic Mania's port. NS_RebootToTitle
+  # opens the game without HOME, so only what is listed here (and what those modules need) is loaded (#27).
   Dependency:
     ac: 0x0004013000002402
     am: 0x0004013000001502
-    socket: 0x0004013000002e02
-    ssl: 0x0004013000002f02
+    boss: 0x0004013000003402
+    camera: 0x0004013000001602
+    cecd: 0x0004013000002602
     cfg: 0x0004013000001702
+    codec: 0x0004013000001802
+    csnd: 0x0004013000002702
+    dlp: 0x0004013000002802
     dsp: 0x0004013000001a02
+    friends: 0x0004013000003202
+    gpio: 0x0004013000001b02
     gsp: 0x0004013000001c02
     hid: 0x0004013000001d02
+    http: 0x0004013000002902
+    i2c: 0x0004013000001e02
+    ir: 0x0004013000003302
+    mcu: 0x0004013000001f02
+    mic: 0x0004013000002002
+    ndm: 0x0004013000002b02
+    news: 0x0004013000003502
+    nim: 0x0004013000002c02
+    nwm: 0x0004013000002d02
+    pdn: 0x0004013000002102
+    ps: 0x0004013000003102
     ptm: 0x0004013000002202
+    ro: 0x0004013000003702
+    socket: 0x0004013000002e02
+    spi: 0x0004013000002302
+    ssl: 0x0004013000002f02
