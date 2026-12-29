@@ -21,8 +21,8 @@ class HardwareStartupContractTests(unittest.TestCase):
         self.assertIn("constexpr u32 New3DSApplicationMemory = 124u * 1024u * 1024u;", source)
         self.assertIn("constexpr u32 Old3DSApplicationMemory = 80u * 1024u * 1024u;", source)
         # It restarts into the full mode once: the marker stops a console that stays low from looping.
-        self.assertIn("NS_RebootToTitle(MEDIATYPE_SD, title, I_3DSIsOld3DS() ? 3 : 6)", source)
-        self.assertLess(screen.index("fopen(MemoryRestartMarker"), screen.index("RestartInFullMemoryMode()"))
+        self.assertIn("result = APT_HardwareResetAsync();", source)
+        self.assertLess(screen.index("fopen(MemoryRestartMarker"), screen.index("RestartForMemory(intoTitle)"))
         self.assertIn("if (!alreadyRestarted && !envIsHomebrew())", screen)
         rsf = (ROOT / "platform/3ds/cia/legend-of-doom-3ds.rsf").read_text(encoding="utf-8")
         self.assertIn("- ns:s", rsf)
