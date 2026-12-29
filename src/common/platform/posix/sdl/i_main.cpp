@@ -578,7 +578,7 @@ int main (int argc, char **argv)
 	// Keep the emergency exit path alive through SDL/gfx teardown; an earlier
 	// PICA build could otherwise wedge here after GameMain had already returned.
 	I_3DSStopExitSupervisor();
-	I_3DSStartupLog("main-returns");
+	I_3DSLeaveWithoutHome();
 	#endif
 
 	return result;

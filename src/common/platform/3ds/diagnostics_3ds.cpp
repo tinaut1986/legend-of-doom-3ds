@@ -7472,3 +7472,18 @@ bool I_3DSStartupBlockingScreen()
 	// start is stopped.
 	return LowMemoryScreen();
 }
+
+// After the restart into the game (RestartForMemory) HOME is not running until the player presses
+// HOME, and a game that ended by itself before that left the Old 2DS on a black screen (#27,
+// 2026-12-29). The console restarts into HOME instead (on the 2DS, leaving the 80 MB mode restarts
+// its firmware anyway).
+void I_3DSLeaveWithoutHome()
+{
+	bool home = true;
+	const Result result = APT_GetAppletInfo(APPID_HOMEMENU, nullptr, nullptr, &home, nullptr, nullptr);
+	char stage[64];
+	std::snprintf(stage, sizeof(stage), "leaving: home=%d result=%08lx", home, (unsigned long)result);
+	I_3DSStartupLog(stage);
+	if (R_FAILED(result) || home || R_FAILED(APT_HardwareResetAsync())) return;
+	for (int i = 0; i < 100; ++i) svcSleepThread(100000000LL);
+}

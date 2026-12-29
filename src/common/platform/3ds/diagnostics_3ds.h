@@ -27,6 +27,8 @@ void I_3DSWriteFatalLog(const char *message);
 // True when the game cannot run here and a message was shown: the game must exit (main). A New
 // 3DS started in its 64 MB mode (#27).
 bool I_3DSStartupBlockingScreen();
+// At the very end of main: restarts the console when there is no HOME menu to go back to.
+void I_3DSLeaveWithoutHome();
 // Debug builds: a no-audio.txt in the data folder starts the game without audio (Old 3DS bring-up).
 bool I_3DSNoAudioRequested();
 // After the audio starts, on the Old 3DS / 2DS: logs core 1's time limit for the application (the
