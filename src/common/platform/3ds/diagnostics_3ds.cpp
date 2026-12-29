@@ -576,14 +576,14 @@ bool DrawTriforceAnimationFrame(unsigned frame)
 	return true;
 }
 
-// A message on the top screen before anything loads, until A, B or START: the game then exits.
-// Nine lines, the last the button prompt; the loading screen's font (no accents).
 // The application memory of the modes the RSF asks for: 124 MB on the New 3DS family
 // (SystemModeExt), 80 MB on the Old 3DS / 2DS (SystemMode).
 constexpr u32 New3DSApplicationMemory = 124u * 1024u * 1024u;
 constexpr u32 Old3DSApplicationMemory = 80u * 1024u * 1024u;
 
-bool BlockingMessageScreen(const char *const english[9], const char *const castellano[9], const char *stage)
+// Draws a message of nine lines on the top screen, the last the button prompt, with the loading
+// screen's font (no accents). seconds: put in the prompt's %d, when it has one.
+bool DrawMessageScreen(const char *const lines[9], int seconds)
 {
 	u16 physicalWidth = 0;
 	u16 physicalHeight = 0;
@@ -591,8 +591,8 @@ bool BlockingMessageScreen(const char *const english[9], const char *const caste
 		&physicalWidth, &physicalHeight);
 	if (framebuffer == nullptr || physicalWidth != 240 || physicalHeight != 400) return false;
 
-	const bool spanish = std::strcmp(I_3DSSystemLanguage(), "es") == 0;
-	const char *const *lines = spanish ? castellano : english;
+	char prompt[64];
+	std::snprintf(prompt, sizeof(prompt), lines[8], seconds);
 
 	auto put = [&](int x, int y, unsigned char red, unsigned char green, unsigned char blue)
 	{
@@ -625,27 +625,72 @@ bool BlockingMessageScreen(const char *const english[9], const char *const caste
 	for (int i = 0; i < 9; ++i, y += 14)
 	{
 		const bool last = i == 8;
-		text((400 - LoadingTextWidth(lines[i], 1)) / 2, last ? y + 14 : y, lines[i], 1,
+		const char *line = last ? prompt : lines[i];
+		text((400 - LoadingTextWidth(line, 1)) / 2, last ? y + 14 : y, line, 1,
 			last ? 132 : 242, last ? 183 : 236, last ? 232 : 213);
 	}
 	I_3DSCleanDataCache(framebuffer, TopFramebufferBytes);
 	gfxScreenSwapBuffers(GFX_TOP, false);
-	I_3DSStartupLog(stage);
-
-	while (aptMainLoop())
-	{
-		hidScanInput();
-		if (hidKeysDown() & (KEY_A | KEY_START | KEY_B)) break;
-		gspWaitForVBlank();
-	}
 	return true;
 }
 
+enum class EMessageAnswer { NotShown, Exit, Accept };
+
+// The message before anything loads, until a button: A or START accept it, B (or HOME closing the
+// game) leaves. autoSeconds > 0: it accepts itself when they run out, counting down in the prompt.
+EMessageAnswer BlockingMessageScreen(const char *const english[9], const char *const castellano[9],
+	const char *stage, int autoSeconds = 0)
+{
+	const char *const *lines = std::strcmp(I_3DSSystemLanguage(), "es") == 0 ? castellano : english;
+	if (!DrawMessageScreen(lines, autoSeconds)) return EMessageAnswer::NotShown;
+	I_3DSStartupLog(stage);
+
+	const u64 start = svcGetSystemTick();
+	int drawnSeconds = autoSeconds;
+	while (aptMainLoop())
+	{
+		if (autoSeconds > 0)
+		{
+			const int left = autoSeconds - static_cast<int>((svcGetSystemTick() - start) / SYSCLOCK_ARM11);
+			if (left <= 0) return EMessageAnswer::Accept;
+			if (left != drawnSeconds) DrawMessageScreen(lines, drawnSeconds = left);
+		}
+		hidScanInput();
+		const u32 down = hidKeysDown();
+		if (down & KEY_B) return EMessageAnswer::Exit;
+		if (down & (KEY_A | KEY_START)) return EMessageAnswer::Accept;
+		gspWaitForVBlank();
+	}
+	return EMessageAnswer::Exit;
+}
+
+// There while a restart for more memory is on its way, so that a console that comes back without
+// it is not restarted for ever.
+constexpr const char *MemoryRestartMarker = LOD3DS_APP_DIR "/memory-restart.txt";
+
+// Restarts the console straight into this title in the model's full memory mode (6 = 124 MB on the
+// New 3DS family, 3 = 80 MB on the Old 3DS / 2DS): the memory split is only set when the firmware
+// starts. From tinaut1986's Sonic Mania port (ab91a49). Returns only when it did not happen.
+Result RestartInFullMemoryMode()
+{
+	u64 title = 0;
+	Result result = APT_GetProgramID(&title);
+	if (R_SUCCEEDED(result)) result = nsInit();
+	if (R_FAILED(result)) return result;
+	result = NS_RebootToTitle(MEDIATYPE_SD, title, I_3DSIsOld3DS() ? 3 : 6);
+	nsExit();
+	if (R_FAILED(result)) return result;
+	// NS takes the console down from here: wait for it rather than run on (10 s at most).
+	for (int i = 0; i < 100; ++i) svcSleepThread(100000000LL);
+	return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
+}
+
 // A console sometimes starts the game in a smaller memory mode than the RSF asks for (#27: a New
-// 3DS in 64 MB instead of 124; reopening it from HOME keeps it, only powering the console off and
-// on restores it), and the game would die loading a map. So it does not start: it says so and
-// exits. Each model against its own mode: 124 MB on the New 3DS family, 80 MB on the Old 3DS / 2DS,
-// where the game runs in 80. Debug builds can show it: a force-low-memory.txt in the data folder.
+// 3DS in 64 MB instead of 124; reopening it from HOME keeps it, only restarting the console
+// restores it), and the game would die loading a map. So it does not start: it says so and restarts
+// the console into the game after 5 s (B leaves). Once only: if that did not help, or from the
+// Homebrew Launcher (whose title is another), it asks to power off and on. Each model against its
+// own mode: 124 MB on the New 3DS family, 80 MB on the Old 3DS / 2DS, where the game runs in 80. Debug builds can show it: a force-low-memory.txt in the data folder.
 bool LowMemoryScreen()
 {
 	const u32 expected = I_3DSIsOld3DS() ? Old3DSApplicationMemory : New3DSApplicationMemory;
@@ -660,6 +705,7 @@ bool LowMemoryScreen()
 		lowMemory = true;
 	}
 #endif
+	const bool alreadyRestarted = std::remove(MemoryRestartMarker) == 0;
 	if (!lowMemory) return false;
 	const unsigned actualMB = actual / (1024u * 1024u), expectedMB = expected / (1024u * 1024u);
 	char modeEnglish[48], modeSpanish[48];
@@ -675,7 +721,31 @@ bool LowMemoryScreen()
 		"LA CONSOLA HA ABIERTO EL JUEGO EN SU", modeSpanish,
 		"JUEGO SE CERRARIA AL CARGAR UN MAPA.", "",
 		"APAGA Y ENCIENDE LA CONSOLA Y VUELVE", "A ABRIR EL JUEGO.", "PULSA A O START PARA SALIR" };
-	return BlockingMessageScreen(english, castellano, "low-memory-screen");
+	if (!alreadyRestarted && !envIsHomebrew())
+	{
+		const char *const restartEnglish[] = {
+			english[0], "", english[2], english[3], english[4], "",
+			"THE CONSOLE WILL RESTART STRAIGHT INTO", "THE GAME, WITH ALL ITS MEMORY.",
+			"RESTARTING IN %d - A: NOW - B: EXIT" };
+		const char *const restartCastellano[] = {
+			castellano[0], "", castellano[2], castellano[3], castellano[4], "",
+			"LA CONSOLA SE REINICIARA Y ABRIRA EL", "JUEGO CON TODA SU MEMORIA.",
+			"REINICIO EN %d - A: YA - B: SALIR" };
+		const EMessageAnswer answer = BlockingMessageScreen(restartEnglish, restartCastellano,
+			"low-memory-restart-screen", 5);
+		if (answer != EMessageAnswer::Accept) return answer == EMessageAnswer::Exit;
+		// No marker, no restart: without it a console that stays low would restart for ever.
+		if (FILE *marker = std::fopen(MemoryRestartMarker, "wb"))
+		{
+			std::fclose(marker);
+			const Result result = RestartInFullMemoryMode();
+			std::remove(MemoryRestartMarker);
+			char stage[48];
+			std::snprintf(stage, sizeof(stage), "low-memory-restart-failed-%08lx", (unsigned long)result);
+			I_3DSStartupLog(stage);
+		}
+	}
+	return BlockingMessageScreen(english, castellano, "low-memory-screen") != EMessageAnswer::NotShown;
 }
 
 void TriforceAnimationMain(void *)

@@ -118,6 +118,7 @@ AccessControlInfo:
     - gsp::Gpu
     - hid:USER
     - mcu::HWC
+    - ns:s # NS_RebootToTitle: the restart into the full memory mode (#27)
     - ptm:u
     - ptm:sysm
 
