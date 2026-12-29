@@ -667,29 +667,28 @@ EMessageAnswer BlockingMessageScreen(const char *const english[9], const char *c
 // it is not restarted for ever.
 constexpr const char *MemoryRestartMarker = LOD3DS_APP_DIR "/memory-restart.txt";
 
-// Restarts the console: the memory split is only set when the firmware starts, and a restart also
-// clears the limit Luma's PM can leave lowered. The whole console, as NSA does, and the player opens
-// the game again: NS_RebootToTitle (straight into the game, the owner's Sonic Mania port) left the
-// Old 2DS frozen on a black screen three times out of three (2026-12-29). Debug builds keep it for
-// tests: force-low-memory.txt with "ns" in it. Returns only when the restart did not happen.
-Result RestartForMemory(bool intoTitle)
+// Restarts the console into the game in its full memory mode: the memory split is only set when the
+// firmware starts, and a restart also clears the limit Luma's PM can leave lowered. The game is
+// then opened without HOME: it needs every system module in the RSF's Dependency list, or it stays
+// frozen on a black screen (#27, 2026-12-29). If NS refuses, the whole console restarts and the
+// player opens the game again. Returns only when no restart happened.
+Result RestartForMemory()
 {
-	Result result = 0;
 	// The steps in startup.log: a console that freezes here is only explained by the last one.
-	I_3DSStartupLog(intoTitle ? "low-memory-restart-asking-ns" : "low-memory-restart-asking-reset");
-#if LOD3DS_DEBUG_TOOLS
-	if (intoTitle)
+	I_3DSStartupLog("low-memory-restart-asking-ns");
+	u64 title = 0;
+	Result result = APT_GetProgramID(&title);
+	if (R_SUCCEEDED(result)) result = nsInit();
+	if (R_SUCCEEDED(result))
 	{
-		u64 title = 0;
-		result = APT_GetProgramID(&title);
-		if (R_SUCCEEDED(result)) result = nsInit();
-		if (R_FAILED(result)) return result;
 		result = NS_RebootToTitle(MEDIATYPE_SD, title, I_3DSIsOld3DS() ? 3 : 6);
 		nsExit();
 	}
-	else
-#endif
-	result = APT_HardwareResetAsync();
+	if (R_FAILED(result))
+	{
+		I_3DSStartupLog("low-memory-restart-asking-reset");
+		result = APT_HardwareResetAsync();
+	}
 	if (R_FAILED(result)) return result;
 	I_3DSStartupLog("low-memory-restart-accepted");
 	// The console goes down from here: wait for it rather than run on (10 s at most). No log line
@@ -705,7 +704,7 @@ Result RestartForMemory(bool intoTitle)
 // A console sometimes starts the game in a smaller memory mode than the RSF asks for (#27: a New
 // 3DS in 64 MB instead of 124; reopening it from HOME keeps it, only restarting the console
 // restores it), and the game would die loading a map. So it does not start: it says so and restarts
-// the console after 5 s (B leaves). Once only: if that did not help, or from the
+// the console into the game after 5 s (B leaves). Once only: if that did not help, or from the
 // Homebrew Launcher (whose title is another), it asks to power off and on. Each model against its
 // own mode: 124 MB on the New 3DS family, 80 MB on the Old 3DS / 2DS, where the game runs in 80. Debug builds can show it: a force-low-memory.txt in the data folder.
 bool LowMemoryScreen()
@@ -713,13 +712,10 @@ bool LowMemoryScreen()
 	const u32 expected = I_3DSIsOld3DS() ? Old3DSApplicationMemory : New3DSApplicationMemory;
 	const u32 actual = osGetMemRegionSize(MEMREGION_APPLICATION);
 	bool lowMemory = actual < expected;
-	bool intoTitle = false;
 #if LOD3DS_DEBUG_TOOLS
 	// One shot: the screen exits the game before its FTP server starts, so the file removes itself.
 	if (FILE *forced = std::fopen(LOD3DS_APP_DIR "/force-low-memory.txt", "rb"))
 	{
-		char mode[3] = {};
-		intoTitle = std::fread(mode, 1, 2, forced) == 2 && std::strcmp(mode, "ns") == 0;
 		std::fclose(forced);
 		std::remove(LOD3DS_APP_DIR "/force-low-memory.txt");
 		lowMemory = true;
@@ -745,11 +741,11 @@ bool LowMemoryScreen()
 	{
 		const char *const restartEnglish[] = {
 			english[0], "", english[2], english[3], english[4], "",
-			"THE CONSOLE WILL RESTART. THEN OPEN", "THE GAME AGAIN.",
+			"THE CONSOLE WILL RESTART INTO THE", "GAME WITH ALL ITS MEMORY.",
 			"RESTARTING IN %d - A: NOW - B: EXIT" };
 		const char *const restartCastellano[] = {
 			castellano[0], "", castellano[2], castellano[3], castellano[4], "",
-			"LA CONSOLA SE REINICIARA. DESPUES,", "ABRE EL JUEGO OTRA VEZ.",
+			"LA CONSOLA SE REINICIARA Y ABRIRA", "EL JUEGO CON TODA SU MEMORIA.",
 			"REINICIO EN %d - A: YA - B: SALIR" };
 		const EMessageAnswer answer = BlockingMessageScreen(restartEnglish, restartCastellano,
 			"low-memory-restart-screen", 5);
@@ -758,7 +754,7 @@ bool LowMemoryScreen()
 		if (FILE *marker = std::fopen(MemoryRestartMarker, "wb"))
 		{
 			std::fclose(marker);
-			const Result result = RestartForMemory(intoTitle);
+			const Result result = RestartForMemory();
 			std::remove(MemoryRestartMarker);
 			char stage[48];
 			std::snprintf(stage, sizeof(stage), "low-memory-restart-failed-%08lx", (unsigned long)result);

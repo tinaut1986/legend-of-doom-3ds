@@ -21,11 +21,13 @@ class HardwareStartupContractTests(unittest.TestCase):
         self.assertIn("constexpr u32 New3DSApplicationMemory = 124u * 1024u * 1024u;", source)
         self.assertIn("constexpr u32 Old3DSApplicationMemory = 80u * 1024u * 1024u;", source)
         # It restarts into the full mode once: the marker stops a console that stays low from looping.
-        self.assertIn("result = APT_HardwareResetAsync();", source)
-        self.assertLess(screen.index("fopen(MemoryRestartMarker"), screen.index("RestartForMemory(intoTitle)"))
+        self.assertLess(source.index("result = NS_RebootToTitle("), source.index("result = APT_HardwareResetAsync();"))
+        self.assertLess(screen.index("fopen(MemoryRestartMarker"), screen.index("RestartForMemory()"))
         self.assertIn("if (!alreadyRestarted && !envIsHomebrew())", screen)
         rsf = (ROOT / "platform/3ds/cia/legend-of-doom-3ds.rsf").read_text(encoding="utf-8")
         self.assertIn("- ns:s", rsf)
+        # Opened without HOME, the game only has the modules listed here; with 9 of them the 2DS froze.
+        self.assertGreaterEqual(rsf.count(": 0x00040130"), 30)
         # The Old 3DS / 2DS are no longer turned away at start-up.
         self.assertNotIn("UnsupportedConsoleScreen", source)
         self.assertNotIn("allow-old3ds.txt", source)
