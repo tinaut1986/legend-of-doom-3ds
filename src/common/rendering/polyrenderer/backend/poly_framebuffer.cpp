@@ -661,7 +661,26 @@ void PolyFrameBuffer::BeginFrame()
 	// into sky columns. Start each software frame from transparent black: it
 	// appears black at scanout and alpha 0 remains a sentinel for untouched
 	// pixels that the software sky fallback fills later in the frame.
-	if (mCanvas != nullptr && mCanvas->GetPixels() != nullptr)
+	bool clearCanvas = true;
+	#if defined(LOD3DS_HYBRID_PERFORMANCE)
+	{
+		// A frame whose world and 2D the GPU drew leaves the canvas as it was: still clear.
+		static const DCanvas *clearedCanvas = nullptr;
+		static int clearedWidth = 0, clearedHeight = 0;
+		static uint32_t worldFrames = 0, software2D = 0;
+		const F3DSGpuStats stats = I_3DSGpuGetStats();
+		const int width = mCanvas != nullptr ? mCanvas->GetWidth() : 0;
+		const int height = mCanvas != nullptr ? mCanvas->GetHeight() : 0;
+		clearCanvas = stats.WorldFrames == worldFrames || stats.Software2D != software2D ||
+			clearedCanvas != mCanvas.get() || clearedWidth != width || clearedHeight != height;
+		clearedCanvas = mCanvas.get();
+		clearedWidth = width;
+		clearedHeight = height;
+		worldFrames = stats.WorldFrames;
+		software2D = stats.Software2D;
+	}
+	#endif
+	if (clearCanvas && mCanvas != nullptr && mCanvas->GetPixels() != nullptr)
 	{
 		constexpr size_t CanvasBytesPerPixel = 4;
 		std::memset(mCanvas->GetPixels(), 0,
