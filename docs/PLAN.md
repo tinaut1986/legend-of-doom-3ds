@@ -40,7 +40,7 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 |---|---|---|
 | `perf/gpu-static-world` (#31) | Walls and flats kept in memory for the GPU, light in a vertex shader, textures in VRAM (`docs/frame-budget.md`) | 1.6-2.7x on the New 3DS, 1.5-1.9x on the 2DS (2026-12-29); waits for the owner's check |
 | `perf/bsp-walk` (#31) | The BSP walk only works out visibility when the GPU draws (`docs/frame-budget.md`). **Cut from `perf/gpu-static-world`, which it needs**: merge that one first | 2DS 1.5-1.7x with `perf/idle-things` (2026-12-29); New 3DS not measured; waits for the owner |
-| `perf/idle-things` | Cheaper check of the things at rest; animated ones only count down between frames | 2DS thinkers 4.36 -> 3.48 ms a tic in MAP01 (2026-12-29); waits for the owner |
+| `perf/idle-things` | Cheaper check of the things at rest; animated ones only count down between frames | 2DS thinkers 4.36 -> 3.5-3.9 ms a tic in MAP01, two builds (2026-12-29); waits for the owner |
 | `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; waits for the owner |
 | (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 

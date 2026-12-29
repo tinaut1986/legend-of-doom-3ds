@@ -102,6 +102,12 @@ shared between the eyes.
 - **`vid_rendermode 4`** (the hwrenderer through the poly backend): its poly drawers crash on
   the 3DS; its CPU side was measured with the draws dropped, see P2.2's note.
 
+- **PGO (#32)**, 2026-12-29 on the 2DS: 68 hot files (`playsim`, `rendering/swrenderer`, the VM,
+  `polyrenderer`, the GPU world, the status bar) trained over about a minute of MAP01, MAP02 and MAP05,
+  then `-fprofile-use -fprofile-partial-training`. fps without a limit, plain -> PGO: MAP01 start 106.3 -> 106.6
+  mono, 88.3 -> 89.2 stereo; (1251, 3609) turned 40 polls 107.6 -> 113.9 mono, 93.3 -> 91.3 stereo. Thinkers
+  3.87 -> 3.91 ms a tic. Code 4 % bigger. One run each: no clear gain, not adopted.
+
 ## Not yet measured
 
 - A busy overworld screen (enemies around) and a boss; moving rather than standing.
