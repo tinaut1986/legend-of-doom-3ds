@@ -38,7 +38,8 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 
 | Branch | What | State |
 |---|---|---|
-| (none open) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
+| `feat/animated-battery` | the status bar's battery with its percentage (mcu::HWC) and Doom's slime while it charges | drawing checked in Azahar; the redraw in play not seen yet (Azahar stalls at start-up); to test on a console |
+| (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,
 `fix/new3ds-64mb-warning`, `claude/*`) are merged or spent; their worktrees can be cleaned up.

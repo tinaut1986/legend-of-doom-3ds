@@ -2360,20 +2360,20 @@ void DrawBottomCheatButton(unsigned char *framebuffer, int x, const char *label,
 
 // The console's clock, Wi-Fi bars and battery, drawn on the gameplay bottom screen like the other
 // ports' tab bars (../mzm, ../sm-3ds, ../zelda-tmc-3ds): HH:MM, three rising bars, a battery
-// gauge with a nub. The battery comes from ptm:u (an IPC call: polled every 2 s); the gauge is
-// green while charging, red at one bar or less, amber at two.
+// with its percentage inside. The battery comes from ptm:u and mcu::HWC (IPC calls: polled every
+// 2 s); it is green, red when low, and full of Doom's slime while it charges.
 struct FSystemStatus
 {
 	int Minute;      // minutes of the day, -1 when the clock cannot be read
 	int Hour;
 	int Wifi;        // 0..3
-	int Battery;     // 0..5, -1 when ptm:u is not available
+	int Battery;     // percent, -1 when it cannot be read
 	bool Charging;
 };
 
 FSystemStatus ReadSystemStatus()
 {
-	static bool ptmReady = false, ptmTried = false;
+	static bool ptmReady = false, mcuReady = false, ptmTried = false;
 	static uint64_t batteryReadAt = 0;
 	static int battery = -1;
 	static bool charging = false;
@@ -2382,12 +2382,15 @@ FSystemStatus ReadSystemStatus()
 	{
 		ptmTried = true;
 		ptmReady = R_SUCCEEDED(ptmuInit());
+		mcuReady = R_SUCCEEDED(mcuHwcInit());
 	}
 	if (ptmReady && (batteryReadAt == 0 || now - batteryReadAt >= 2000))
 	{
 		batteryReadAt = now;
 		u8 level = 0, charge = 0;
-		if (R_SUCCEEDED(PTMU_GetBatteryLevel(&level))) battery = level > 5 ? 5 : level;
+		// mcu::HWC has the percentage; without it there are only ptm:u's five steps.
+		if (mcuReady && R_SUCCEEDED(MCUHWC_GetBatteryLevel(&level))) battery = std::min<int>(level, 100);
+		else if (R_SUCCEEDED(PTMU_GetBatteryLevel(&level))) battery = std::min(level * 20, 100);
 		if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&charge))) charging = charge != 0;
 	}
 	FSystemStatus status{ -1, 0, static_cast<int>(osGetWifiStrength()), battery, charging };
@@ -2401,31 +2404,115 @@ FSystemStatus ReadSystemStatus()
 	return status;
 }
 
-// The widget ends at rightX; the clock, the bars and the battery run left to right, 8 pixels high
-// from y.
-void DrawBottomSystemStatus(unsigned char *framebuffer, int rightX, int y)
+constexpr int BatteryWidth = 23, BatteryHeight = 13, BatteryY = 3;
+constexpr int BatteryX = BottomScreenWidth - 32;
+constexpr int BatteryLow = 15;
+// The slime moves in slow steps, as the animated flats do.
+constexpr unsigned SlimeStepMilliseconds = 320, SlimeSteps = 15;
+
+unsigned SlimeStep()
+{
+	return static_cast<unsigned>(osGetTime() / SlimeStepMilliseconds % SlimeSteps);
+}
+
+// The percentage with 4x7 digits, 5 pixels apart, outlined to be read over any fill.
+void DrawBatteryPercent(unsigned char *framebuffer, int centerX, int y, int percent, FOverlayColor edge)
+{
+	using namespace BottomLayout;
+	static constexpr uint8_t Digits[10][7] = {
+		{ 0x6, 0x9, 0x9, 0x9, 0x9, 0x9, 0x6 }, { 0x2, 0x6, 0x2, 0x2, 0x2, 0x2, 0x7 },
+		{ 0x6, 0x9, 0x1, 0x2, 0x4, 0x8, 0xF }, { 0xE, 0x1, 0x1, 0x6, 0x1, 0x1, 0xE },
+		{ 0x9, 0x9, 0x9, 0xF, 0x1, 0x1, 0x1 }, { 0xF, 0x8, 0xE, 0x1, 0x1, 0x9, 0x6 },
+		{ 0x6, 0x8, 0x8, 0xE, 0x9, 0x9, 0x6 }, { 0xF, 0x1, 0x1, 0x2, 0x4, 0x4, 0x4 },
+		{ 0x6, 0x9, 0x9, 0x6, 0x9, 0x9, 0x6 }, { 0x6, 0x9, 0x9, 0x7, 0x1, 0x1, 0x6 },
+	};
+	char text[4];
+	const int length = snprintf(text, sizeof(text), "%d", std::clamp(percent, 0, 100));
+	const int left = centerX - (length * 5 - 1) / 2;
+	// All the outlines first, so none covers the next digit.
+	for (const bool outline : { true, false })
+	{
+		for (int index = 0; index < length; ++index)
+		{
+			for (int row = 0; row < 7; ++row)
+			{
+				for (int column = 0; column < 4; ++column)
+				{
+					if ((Digits[text[index] - '0'][row] & (8 >> column)) == 0) continue;
+					const int px = left + index * 5 + column, py = y + row;
+					if (outline)
+					{
+						OverlayRect(framebuffer, px - 1, py, 3, 1, edge);
+						OverlayRect(framebuffer, px, py - 1, 1, 3, edge);
+					}
+					else
+					{
+						OverlayRect(framebuffer, px, py, 1, 1, White);
+					}
+				}
+			}
+		}
+	}
+}
+
+// Doom's slime in four flat tones, churning towards the left: the charge comes in by the nub.
+void DrawBatterySlime(unsigned char *framebuffer, int x, int y, int width, int height)
+{
+	static constexpr FOverlayColor Tones[] = { { 18, 46, 10 }, { 34, 76, 18 }, { 56, 112, 28 },
+		{ 86, 150, 44 } };
+	constexpr float Turn = 6.2831853f;
+	const float time = static_cast<float>(SlimeStep()) / SlimeSteps;
+	for (int column = 0; column < width; ++column)
+	{
+		for (int row = 0; row < height; ++row)
+		{
+			const float value = std::sin(Turn * (column / 9.0f + time) + row * 0.7f) +
+				std::sin(Turn * (column / 14.0f + time * 2.0f) - row * 0.5f) +
+				0.6f * std::sin(row * 1.3f + Turn * time);
+			const int tone = std::clamp(static_cast<int>((value + 2.2f) / 1.15f), 0, 3);
+			OverlayRect(framebuffer, x + column, y + row, 1, 1, Tones[tone]);
+		}
+	}
+}
+
+void DrawBottomBattery(unsigned char *framebuffer, const FSystemStatus &status)
+{
+	using namespace BottomLayout;
+	constexpr FOverlayColor Dim{ 60, 60, 60 };
+	constexpr FOverlayColor Good{ 0, 120, 0 };
+	constexpr FOverlayColor SlimeEdge{ 6, 22, 2 };
+	OverlayRect(framebuffer, BatteryX, BatteryY, BatteryWidth, BatteryHeight, Black);
+	OverlayFrame(framebuffer, BatteryX, BatteryY, BatteryWidth, BatteryHeight, 1, White);
+	OverlayRect(framebuffer, BatteryX + BatteryWidth, BatteryY + 4, 2, 5, White);
+	if (status.Battery < 0)
+	{
+		OverlayRect(framebuffer, BatteryX + 9, BatteryY + 6, 5, 1, Dim);
+		return;
+	}
+	const int width = ((BatteryWidth - 4) * status.Battery + 50) / 100;
+	if (status.Charging)
+	{
+		DrawBatterySlime(framebuffer, BatteryX + 2, BatteryY + 2, width, BatteryHeight - 4);
+	}
+	else if (width > 0)
+	{
+		OverlayRect(framebuffer, BatteryX + 2, BatteryY + 2, width, BatteryHeight - 4,
+			status.Battery <= BatteryLow ? Red : Good);
+	}
+	DrawBatteryPercent(framebuffer, BatteryX + 11, BatteryY + 3, status.Battery,
+		status.Charging ? SlimeEdge : Black);
+}
+
+// The clock, the bars and the battery run left to right up to the screen's right margin; the first
+// two are 8 pixels high from y.
+void DrawBottomSystemStatus(unsigned char *framebuffer, int y)
 {
 	using namespace BottomLayout;
 	const FSystemStatus status = ReadSystemStatus();
-	constexpr FOverlayColor Amber{ 252, 152, 56 };
 	constexpr FOverlayColor Dim{ 60, 60, 60 };
-	// Battery: 15x8 shell and a 2x4 nub at the right edge.
-	const int batteryX = rightX - 17;
-	OverlayFrame(framebuffer, batteryX, y, 15, 8, 1, White);
-	OverlayRect(framebuffer, batteryX + 15, y + 2, 2, 4, White);
-	if (status.Battery >= 0)
-	{
-		const FOverlayColor fill = status.Charging ? Green : status.Battery <= 1 ? Red :
-			status.Battery == 2 ? Amber : White;
-		const int width = status.Battery * 11 / 5;
-		if (width > 0) OverlayRect(framebuffer, batteryX + 2, y + 2, width, 4, fill);
-	}
-	else
-	{
-		OverlayRect(framebuffer, batteryX + 5, y + 3, 4, 2, Dim);
-	}
-	// Wi-Fi: three rising bars on the battery's baseline.
-	const int wifiX = batteryX - 16;
+	DrawBottomBattery(framebuffer, status);
+	// Wi-Fi: three rising bars on the clock's baseline.
+	const int wifiX = BatteryX - 19;
 	for (int bar = 0; bar < 3; ++bar)
 	{
 		const int height = 3 + bar * 2;
@@ -2444,7 +2531,7 @@ uint64_t SystemStatusSignature()
 	const FSystemStatus status = ReadSystemStatus();
 	return static_cast<uint64_t>(status.Minute + 1) | (static_cast<uint64_t>(status.Wifi) << 12) |
 		(static_cast<uint64_t>(status.Battery + 1) << 16) |
-		(static_cast<uint64_t>(status.Charging) << 20);
+		(static_cast<uint64_t>(status.Charging) << 24);
 }
 
 void DrawBottomInventory(unsigned char *framebuffer, AActor *owner, AActor *readyWeapon)
@@ -2489,7 +2576,7 @@ void DrawBottomInventory(unsigned char *framebuffer, AActor *owner, AActor *read
 	DrawBottomCheatButton(framebuffer, GodX, Tr("GOD"), BottomGodMode());
 	DrawBottomCheatButton(framebuffer, AllX, Tr("ALL"), false);
 #endif
-	DrawBottomSystemStatus(framebuffer, BottomScreenWidth - 8, TitleY);
+	DrawBottomSystemStatus(framebuffer, TitleY);
 }
 
 // -LIFE-: up to sixteen hearts, eight a row, each full, three quarters, half, a quarter or
@@ -4356,7 +4443,17 @@ void DrawBottomOverlay(bool force)
 		// The map moves on the GPU every frame; the rest is drawn again only when it changes.
 		static uint64_t drawnSignature;
 		const uint64_t signature = BottomGameplaySignature();
-		if (!force && BottomPresentation == desired && signature == drawnSignature) return;
+		static unsigned drawnSlime;
+		if (!force && BottomPresentation == desired && signature == drawnSignature)
+		{
+			// Only the charging battery moves: draw it alone.
+			const FSystemStatus status = ReadSystemStatus();
+			if (!status.Charging || SlimeStep() == drawnSlime) return;
+			drawnSlime = SlimeStep();
+			DrawBottomBattery(I_3DSGpuBottomBuffer(), status);
+			I_3DSGpuBottomChanged();
+			return;
+		}
 		drawnSignature = signature;
 	}
 	else if (!force && BottomPresentation == desired &&
