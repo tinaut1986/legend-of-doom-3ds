@@ -677,11 +677,19 @@ Result RestartInFullMemoryMode()
 	Result result = APT_GetProgramID(&title);
 	if (R_SUCCEEDED(result)) result = nsInit();
 	if (R_FAILED(result)) return result;
+	// The steps in startup.log: a console that freezes here is only explained by the last one.
+	I_3DSStartupLog("low-memory-restart-asking");
 	result = NS_RebootToTitle(MEDIATYPE_SD, title, I_3DSIsOld3DS() ? 3 : 6);
 	nsExit();
 	if (R_FAILED(result)) return result;
-	// NS takes the console down from here: wait for it rather than run on (10 s at most).
-	for (int i = 0; i < 100; ++i) svcSleepThread(100000000LL);
+	I_3DSStartupLog("low-memory-restart-accepted");
+	// NS takes the console down from here: wait for it rather than run on (10 s at most). No log
+	// line before 5 s, so that nothing is being written to the SD while it goes down.
+	for (int i = 0; i < 100; ++i)
+	{
+		svcSleepThread(100000000LL);
+		if (i == 50) I_3DSStartupLog("low-memory-restart-still-here-5s");
+	}
 	return MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_APPLICATION, RD_TIMEOUT);
 }
 
