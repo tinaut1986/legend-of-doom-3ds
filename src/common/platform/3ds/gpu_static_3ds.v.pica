@@ -1,0 +1,82 @@
+; Vertex shader of the world's retained walls and flats (gpu_world_3ds.cpp's geometry cache): the
+; third entry of the shader binary (picasso shares names between the files, hence the prefix).
+; The light is worked out here from the vertex's depth, so that a wall that did not change keeps
+; its vertices whatever the camera does. Same sums as VertexColor in gpu_world_3ds.cpp.
+;
+; v0: position (x, y, z) in map units.
+; v1: texture coordinate (s, t), PICA convention (t = 1 at the image top).
+; v2: four unsigned bytes: light level, 255 for MAP01's outdoor distance fog, unused, unused.
+
+.fvec st_projection[4]
+.fvec st_eye     ; the eye's x, y; the view's depth axis x, y
+.fvec st_light   ; shade at level 0, shade per level, wall visibility, its largest value (24)
+.fvec st_fog     ; distance fog: start, 1 / (end - start)
+.constf st_k0(0.0, 1.0, 0.003921568627, 0.001)   ; 0, 1, 1/255, the nearest depth
+.constf st_k1(3.0, 31.0, 0.03125, 1.0)           ; 3, last colormap, 1/32
+
+.out st_outpos position
+.out st_outtc0 texcoord0
+.out st_outclr color
+
+.alias st_pos v0
+.alias st_tex v1
+.alias st_lev v2
+
+.entry static_main
+.proc static_main
+    mov r0.xyz, st_pos
+    mov r0.w, st_k0.y
+    dp4 st_outpos.x, st_projection[0], r0
+    dp4 st_outpos.y, st_projection[1], r0
+    dp4 st_outpos.z, st_projection[2], r0
+    dp4 st_outpos.w, st_projection[3], r0
+    mov st_outtc0, st_tex
+
+    ; r1.xy = from the eye; r2.x = visibility at that depth, 24 at most
+    add r1.xy, -st_eye.xyyy, r0.xyyy
+    mul r2.xy, st_eye.zwww, r1.xyyy
+    add r2.x, r2.xxxx, r2.yyyy
+    max r2.x, st_k0.wwww, r2.xxxx
+    rcp r2.x, r2.xxxx
+    mul r2.x, st_light.zzzz, r2.xxxx
+    min r2.x, st_light.wwww, r2.xxxx
+
+    ; r3.x = shade; r4.x = colormap index of the ordinary light; r5.x = the fog's floor
+    mul r3.x, st_light.yyyy, st_lev.xxxx
+    add r3.x, st_light.xxxx, r3.xxxx
+    add r4.x, r3.xxxx, -r2.xxxx
+    add r5.x, -st_light.wwww, r3.xxxx
+
+    ; r1.x = the distance fog's amount, 0 to 1, smoothed; r4.y = its colormap index
+    mul r1.xy, r1.xyyy, r1.xyyy
+    add r1.x, r1.xxxx, r1.yyyy
+    max r1.x, st_k0.yyyy, r1.xxxx
+    rsq r1.x, r1.xxxx
+    rcp r1.x, r1.xxxx
+    add r1.x, -st_fog.xxxx, r1.xxxx
+    mul r1.x, st_fog.yyyy, r1.xxxx
+    max r1.x, st_k0.xxxx, r1.xxxx
+    min r1.x, st_k0.yyyy, r1.xxxx
+    add r6.x, r1.xxxx, r1.xxxx
+    add r6.x, st_k1.xxxx, -r6.xxxx
+    mul r7.x, r1.xxxx, r1.xxxx
+    mul r7.x, r7.xxxx, r6.xxxx
+    mul r7.x, st_k1.yyyy, r7.xxxx
+    max r4.y, r7.xxxx, r5.xxxx
+
+    ; r4.xy = 1 - index / 32: the ordinary light, and how much of the texel the fog leaves
+    max r4.xy, st_k0.xxxx, r4.xyyy
+    min r4.xy, st_k1.yyyy, r4.xyyy
+    mul r4.xy, st_k1.zzzz, r4.xyyy
+    add r4.xy, st_k0.yyyy, -r4.xyyy
+
+    ; Outdoors (r5.x = 1): white and the fog in alpha. Elsewhere (r5.y = 1): the light, no fog.
+    mul r5.x, st_k0.zzzz, st_lev.yyyy
+    add r5.y, st_k0.yyyy, -r5.xxxx
+    mul r6.x, r5.yyyy, r4.xxxx
+    mul r7.x, r5.xxxx, r4.yyyy
+    add r8.xyz, r5.xxxx, r6.xxxx
+    add r8.w, r5.yyyy, r7.xxxx
+    mov st_outclr, r8
+    end
+.end

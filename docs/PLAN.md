@@ -39,6 +39,8 @@ release texts (workflow template, README) say the Old 3DS / 2DS run it; U6-U9 an
 | Branch | What | State |
 |---|---|---|
 | `feat/animated-battery` | the status bar's battery with its percentage (mcu::HWC) and Doom's slime while it charges | merged into `release/v0.3.3` 2026-12-29; drawing checked in Azahar, the animation in play still to be seen on a console |
+| `perf/gpu-static-world` (#31) | Walls and flats kept in memory for the GPU, light in a vertex shader, textures in VRAM (`docs/frame-budget.md`) | 1.6-2.7x on the New 3DS, 1.5-1.9x on the 2DS (2026-12-29); waits for the owner's check |
+| `fix/crossfade-stripes` | The map-change crossfade showed coloured stripes since the 24-bit framebuffers (in v0.3.2) | checked by Claude on the New 3DS; waits for the owner |
 | (deleted) | | `fix/horizon-fog-fade` (#14) was deleted 2026-10-20: it did not remove the pop of the tall mountains |
 
 The worktree branches of the 2026-10-18/19 side sessions (`fix/cave-sky-square`,

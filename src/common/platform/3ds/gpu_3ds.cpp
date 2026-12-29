@@ -26,6 +26,8 @@
 // World textures in 16 bits (565 or 5551) when they allow it; read when a texture is built, so a
 // change shows after the next map load. Debug builds can turn it off to compare.
 CVAR(Bool, lod3ds_gpu_texture16, true, CVAR_NOSAVE)
+// Textures moved to VRAM while there is room (PromoteTextures); off, they stay in linear memory.
+CVAR(Bool, lod3ds_gpu_vram, true, CVAR_NOSAVE)
 
 extern "C" void C3Di_RenderQueueWaitDone(void);
 
@@ -45,7 +47,15 @@ constexpr size_t MaxDrawsPerFrame = 2048;
 constexpr size_t CommandBufferBytes = 0x80000;
 constexpr int MaxTextureSize = 1024;
 // The 3D world's vertices for one frame (P2.3 spike); two alternate like the 2D arenas.
-constexpr size_t WorldArenaVertices = 49152;
+constexpr size_t WorldArenaVertices = 16384;
+// The retained walls and flats (I_3DSGpuStaticAlloc), below 65536 for their 16-bit indices, and the
+// indices of one frame (two alternate).
+constexpr size_t StaticVertices = 32768;
+constexpr size_t WorldIndexCount = 32768;
+// VRAM left free by the textures that do not wrap (sprites, HUD), for the walls and flats, and the
+// largest texture moved there.
+constexpr size_t VramKeptForWorld = 1024 * 1024;
+constexpr size_t MaxVramTexture = 256 * 1024;
 // The bottom screen's draws of one tic (the map), kept and redrawn until the next tic's.
 constexpr size_t BottomArenaVertices = 16384;
 
@@ -103,6 +113,7 @@ struct F3DSGpuTexture
 	float ScaleS;
 	float ScaleT;
 	uint32_t Bytes;
+	bool Wrap;
 };
 
 struct F3DSGpuImage
@@ -168,6 +179,7 @@ struct FWorldDraw
 	bool Masked;
 	bool Sky;
 	bool Blended; // I_3DSGpuWorldQueueBlended: Style and Alpha
+	bool Retained; // I_3DSGpuWorldQueueIndexed: First and Count are indices into StaticArena
 	E3DSGpuWorldStyle Style;
 	uint8_t Alpha;
 	uint32_t First;
@@ -185,6 +197,22 @@ bool WorldStereo;
 uint32_t WorldClearColor;
 uint32_t WorldFogColor; // TevColor
 bool WorldQueued;
+// The retained geometry: its program (the binary's third entry), vertices and per-frame indices.
+shaderProgram_s StaticProgram;
+bool StaticProgramReady;
+int StaticProjectionLocation = -1;
+int StaticEyeLocation = -1;
+int StaticLightLocation = -1;
+int StaticFogLocation = -1;
+F3DSGpuWorldVertex *StaticArena;
+size_t StaticUsed;
+size_t StaticDirtyFirst = SIZE_MAX; // written since the last flush
+size_t StaticDirtyEnd;
+uint16_t *WorldIndices[2];
+size_t WorldIndexUsed;
+F3DSGpuWorldLight WorldLight;
+// Textures still in linear memory, waiting to be moved to VRAM (PromoteTextures).
+std::vector<F3DSGpuTexture *> PendingPromotions;
 
 // Last state sent to citro3d, to skip redundant changes within a frame.
 EMode AppliedMode;
@@ -742,9 +770,9 @@ void ApplyWorldMode(EMode mode)
 
 // The world's draws, first in the top target: the sky draws as the background, then the rest
 // depth-tested; the 2D pass starts afterwards from BeginPass(), which turns the depth test off.
-void DrawWorld(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix)
+void BindWorldVertices(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix, bool retained)
 {
-	C3D_BindProgram(&WorldProgram);
+	C3D_BindProgram(retained ? &StaticProgram : &WorldProgram);
 	C3D_AttrInfo *attributes = C3D_GetAttrInfo();
 	AttrInfo_Init(attributes);
 	AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
@@ -752,8 +780,27 @@ void DrawWorld(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix)
 	AttrInfo_AddLoader(attributes, 2, GPU_UNSIGNED_BYTE, 4);
 	C3D_BufInfo *buffers = C3D_GetBufInfo();
 	BufInfo_Init(buffers);
-	BufInfo_Add(buffers, vertices, sizeof(F3DSGpuWorldVertex), 3, 0x210);
-	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, WorldProjectionLocation, &matrix);
+	BufInfo_Add(buffers, retained ? StaticArena : vertices, sizeof(F3DSGpuWorldVertex), 3, 0x210);
+	if (!retained)
+	{
+		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, WorldProjectionLocation, &matrix);
+		return;
+	}
+	const F3DSGpuWorldLight &light = WorldLight;
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, StaticProjectionLocation, &matrix);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, StaticEyeLocation, light.EyeX, light.EyeY, light.DepthX,
+		light.DepthY);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, StaticLightLocation, light.Shade, light.ShadePerLevel,
+		light.Visibility, light.MaxVisibility);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, StaticFogLocation, light.FogStart,
+		1.0f / (light.FogEnd - light.FogStart), 0.0f, 0.0f);
+}
+
+void DrawWorld(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix)
+{
+	BindWorldVertices(vertices, matrix, false);
+	const uint16_t *indices = WorldIndices[CurrentArena];
+	bool retained = false;
 	C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 	C3D_CullFace(GPU_CULL_NONE);
 	C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -764,14 +811,21 @@ void DrawWorld(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix)
 	const C3D_Tex *bound = nullptr;
 	bool anyBound = false;
 	bool masked = false;
-	// Passes: 0 the sky, 1 the opaque and masked world, 2 the see-through sprites.
-	for (int pass = 0; pass < 3; ++pass)
+	// Passes: 0 the sky, 1 the retained walls and flats, 2 the rest of the opaque and masked
+	// world, 3 the see-through sprites.
+	for (int pass = 0; pass < 4; ++pass)
 	for (const FWorldDraw &draw : WorldDraws)
 	{
-		if ((draw.Sky ? 0 : draw.Blended ? 2 : 1) != pass) continue;
-		C3D_DepthTest(pass != 0, GPU_GREATER, pass == 1 ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+		if ((draw.Sky ? 0 : draw.Retained ? 1 : draw.Blended ? 3 : 2) != pass) continue;
+		if (draw.Retained != retained)
+		{
+			retained = draw.Retained;
+			BindWorldVertices(vertices, matrix, retained);
+		}
+		C3D_DepthTest(pass != 0, GPU_GREATER,
+			pass == 1 || pass == 2 ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
 		const C3D_Tex *texture = draw.Textured ? &draw.Texture : nullptr;
-		if (pass == 2)
+		if (pass == 3)
 		{
 			C3D_BlendingColor(static_cast<u32>(draw.Alpha) << 24);
 			C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_CONSTANT_ALPHA,
@@ -792,8 +846,40 @@ void DrawWorld(F3DSGpuWorldVertex *vertices, C3D_Mtx &matrix)
 			masked = draw.Masked;
 			anyBound = true;
 		}
-		C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(draw.First), static_cast<int>(draw.Count));
+		if (retained)
+			C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(draw.Count), C3D_UNSIGNED_SHORT,
+				indices + draw.First);
+		else
+			C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(draw.First), static_cast<int>(draw.Count));
 	}
+}
+
+// Moves textures from linear memory to VRAM, which the GPU reads faster, a few a frame. The CPU
+// cannot write VRAM, so the GPU copies them, outside a frame like PrepareBottom's transfer. Draws
+// already recorded this frame hold the linear copy, freed two frames later; the bottom screen's
+// can stay on screen for longer, so they are pointed at the new one.
+void PromoteTextures()
+{
+	int budget = 8;
+	size_t done = 0;
+	for (; done < PendingPromotions.size() && budget > 0; ++done)
+	{
+		F3DSGpuTexture *texture = PendingPromotions[done];
+		C3D_Tex &old = texture->Texture;
+		if (vramSpaceFree() < old.size + (texture->Wrap ? 0 : VramKeptForWorld)) continue;
+		C3D_Tex moved{};
+		if (!C3D_TexInitVRAM(&moved, old.width, old.height, old.fmt)) continue;
+		moved.param = old.param;
+		C3D_SyncTextureCopy(static_cast<u32 *>(old.data), 0, static_cast<u32 *>(moved.data), 0,
+			old.size, 8);
+		for (auto *draws : { &BottomDraws, &BottomShown })
+			for (FDraw &draw : *draws)
+				if (draw.Textured && draw.Texture.data == old.data) draw.Texture = moved;
+		ReleaseTexture(old);
+		old = moved;
+		--budget;
+	}
+	PendingPromotions.erase(PendingPromotions.begin(), PendingPromotions.begin() + done);
 }
 
 }
@@ -846,6 +932,23 @@ bool I_3DSGpuInit()
 			"projection");
 		WorldProgramReady = WorldProjectionLocation >= 0;
 	}
+	if (ShaderBinary->numDVLE > 2)
+	{
+		shaderProgramInit(&StaticProgram);
+		shaderProgramSetVsh(&StaticProgram, &ShaderBinary->DVLE[2]);
+		auto uniform = [](const char *name)
+			{ return shaderInstanceGetUniformLocation(StaticProgram.vertexShader, name); };
+		StaticProjectionLocation = uniform("st_projection");
+		StaticEyeLocation = uniform("st_eye");
+		StaticLightLocation = uniform("st_light");
+		StaticFogLocation = uniform("st_fog");
+		StaticProgramReady = true;
+	}
+	StaticArena = static_cast<F3DSGpuWorldVertex *>(
+		linearMemAlign(StaticVertices * sizeof(F3DSGpuWorldVertex), 0x80));
+	StaticUsed = 0;
+	for (auto &indices : WorldIndices)
+		indices = static_cast<uint16_t *>(linearMemAlign(WorldIndexCount * sizeof(uint16_t), 0x80));
 	for (auto &arena : WorldArenas)
 	{
 		arena = static_cast<F3DSGpuWorldVertex *>(
@@ -968,6 +1071,19 @@ void I_3DSGpuShutdown()
 	{
 		if (arena != nullptr) linearFree(arena);
 		arena = nullptr;
+	}
+	if (StaticArena != nullptr) linearFree(StaticArena);
+	StaticArena = nullptr;
+	for (auto &indices : WorldIndices)
+	{
+		if (indices != nullptr) linearFree(indices);
+		indices = nullptr;
+	}
+	PendingPromotions.clear();
+	if (StaticProgramReady)
+	{
+		shaderProgramFree(&StaticProgram);
+		StaticProgramReady = false;
 	}
 	WorldDraws.clear();
 	WorldQueued = false;
@@ -1170,6 +1286,7 @@ void I_3DSGpuDiscard2D()
 	WorldDraws.clear();
 	WorldQueued = false;
 	WorldUsed = 0;
+	WorldIndexUsed = 0;
 	Draws.clear();
 	OverlayDraws.clear();
 	// The bottom screen's draws belong to the tic, not to the frame: they stay for the next.
@@ -1209,7 +1326,15 @@ bool I_3DSGpuPresentTop(const uint8_t *pixels, int pitchBytes, int width, int he
 	}
 	else
 	{
-		GSPGPU_FlushDataCache(worldVertices, WorldUsed * sizeof(F3DSGpuWorldVertex));
+		if (WorldUsed > 0)
+			GSPGPU_FlushDataCache(worldVertices, WorldUsed * sizeof(F3DSGpuWorldVertex));
+		if (WorldIndexUsed > 0)
+			GSPGPU_FlushDataCache(WorldIndices[CurrentArena], WorldIndexUsed * sizeof(uint16_t));
+		if (StaticDirtyFirst < StaticDirtyEnd)
+			GSPGPU_FlushDataCache(StaticArena + StaticDirtyFirst,
+				(StaticDirtyEnd - StaticDirtyFirst) * sizeof(F3DSGpuWorldVertex));
+		StaticDirtyFirst = SIZE_MAX;
+		StaticDirtyEnd = 0;
 	}
 
 	FVertex *quad = nullptr;
@@ -1243,6 +1368,7 @@ bool I_3DSGpuPresentTop(const uint8_t *pixels, int pitchBytes, int width, int he
 	}
 
 	const bool bottom = PrepareBottom();
+	if (!PendingPromotions.empty()) PromoteTextures();
 	if (!C3D_FrameBegin(0)) return false;
 	CollectReleases();
 	if (!world)
@@ -1309,6 +1435,7 @@ bool I_3DSGpuPresentTop(const uint8_t *pixels, int pitchBytes, int width, int he
 	WorldDraws.clear();
 	WorldQueued = false;
 	WorldUsed = 0;
+	WorldIndexUsed = 0;
 	CurrentArena ^= 1;
 	Arenas[CurrentArena].Used = 0;
 	return true;
@@ -1341,6 +1468,7 @@ void I_3DSGpuWorldBegin(const float matrix[16], const float *rightMatrix, uint32
 	WorldFogColor = TevColor(fogColor >> 24, (fogColor >> 16) & 0xff, (fogColor >> 8) & 0xff);
 	WorldDraws.clear();
 	WorldUsed = 0;
+	WorldIndexUsed = 0;
 	WorldQueued = true;
 }
 
@@ -1361,7 +1489,7 @@ F3DSGpuWorldVertex *I_3DSGpuWorldQueue(F3DSGpuTexture *texture, int count, bool 
 	{
 		// Same texture as the previous draw and contiguous: one draw.
 		FWorldDraw &last = WorldDraws.back();
-		if (!last.Blended && last.Textured == draw.Textured && last.Masked == draw.Masked && last.Sky == draw.Sky &&
+		if (!last.Blended && !last.Retained && last.Textured == draw.Textured && last.Masked == draw.Masked && last.Sky == draw.Sky &&
 			last.First + last.Count == draw.First &&
 			(!draw.Textured || last.Texture.data == draw.Texture.data))
 		{
@@ -1393,6 +1521,63 @@ F3DSGpuWorldVertex *I_3DSGpuWorldQueueBlended(F3DSGpuTexture *texture, int count
 	draw.Count = static_cast<uint32_t>(count);
 	WorldDraws.push_back(draw);
 	WorldUsed += static_cast<size_t>(count);
+	return out;
+}
+
+bool I_3DSGpuStaticReady()
+{
+	return Ready && StaticProgramReady && StaticArena != nullptr && WorldIndices[0] != nullptr &&
+		WorldIndices[1] != nullptr;
+}
+
+F3DSGpuWorldVertex *I_3DSGpuStaticVertices()
+{
+	return StaticArena;
+}
+
+int I_3DSGpuStaticAlloc(int count)
+{
+	if (count <= 0 || StaticUsed + static_cast<size_t>(count) > StaticVertices) return -1;
+	const int first = static_cast<int>(StaticUsed);
+	StaticUsed += static_cast<size_t>(count);
+	return first;
+}
+
+void I_3DSGpuStaticWritten(int first, int count)
+{
+	StaticDirtyFirst = std::min(StaticDirtyFirst, static_cast<size_t>(first));
+	StaticDirtyEnd = std::max(StaticDirtyEnd, static_cast<size_t>(first + count));
+}
+
+void I_3DSGpuStaticReset()
+{
+	// The frame in flight may still read them.
+	if (C3DReady && StaticUsed > 0) C3Di_RenderQueueWaitDone();
+	StaticUsed = 0;
+	StaticDirtyFirst = SIZE_MAX;
+	StaticDirtyEnd = 0;
+}
+
+void I_3DSGpuWorldSetLight(const F3DSGpuWorldLight &light)
+{
+	WorldLight = light;
+}
+
+uint16_t *I_3DSGpuWorldQueueIndexed(F3DSGpuTexture *texture, int count, bool masked)
+{
+	if (!WorldQueued || texture == nullptr || count <= 0 ||
+		WorldIndexUsed + static_cast<size_t>(count) > WorldIndexCount)
+		return nullptr;
+	FWorldDraw draw{};
+	draw.Textured = true;
+	draw.Masked = masked;
+	draw.Retained = true;
+	draw.Texture = texture->Texture;
+	draw.First = static_cast<uint32_t>(WorldIndexUsed);
+	draw.Count = static_cast<uint32_t>(count);
+	WorldDraws.push_back(draw);
+	uint16_t *out = WorldIndices[CurrentArena] + WorldIndexUsed;
+	WorldIndexUsed += static_cast<size_t>(count);
 	return out;
 }
 
@@ -1585,6 +1770,8 @@ F3DSGpuTexture *I_3DSGpuTextureUpdate(F3DSGpuTexture *texture, DCanvas *image, b
 		return nullptr;
 	}
 	updated->Bytes = updated->Texture.size;
+	updated->Wrap = wrap;
+	if (lod3ds_gpu_vram && updated->Bytes <= MaxVramTexture) PendingPromotions.push_back(updated);
 	Stats.TextureBytes += updated->Bytes;
 	++Stats.Textures;
 	I_3DSGpuTextureRelease(texture);
@@ -1594,6 +1781,8 @@ F3DSGpuTexture *I_3DSGpuTextureUpdate(F3DSGpuTexture *texture, DCanvas *image, b
 void I_3DSGpuTextureRelease(F3DSGpuTexture *texture)
 {
 	if (texture == nullptr) return;
+	PendingPromotions.erase(std::remove(PendingPromotions.begin(), PendingPromotions.end(), texture),
+		PendingPromotions.end());
 	Stats.TextureBytes -= std::min(Stats.TextureBytes, texture->Bytes);
 	if (Stats.Textures > 0) --Stats.Textures;
 	if (Ready) ReleaseTexture(texture->Texture);
@@ -1679,6 +1868,13 @@ F3DSGpuWorldVertex *I_3DSGpuWorldQueueBlended(F3DSGpuTexture *, int, E3DSGpuWorl
 {
 	return nullptr;
 }
+bool I_3DSGpuStaticReady() { return false; }
+F3DSGpuWorldVertex *I_3DSGpuStaticVertices() { return nullptr; }
+int I_3DSGpuStaticAlloc(int) { return -1; }
+void I_3DSGpuStaticWritten(int, int) {}
+void I_3DSGpuStaticReset() {}
+void I_3DSGpuWorldSetLight(const F3DSGpuWorldLight &) {}
+uint16_t *I_3DSGpuWorldQueueIndexed(F3DSGpuTexture *, int, bool) { return nullptr; }
 void I_3DSGpuTextureScale(const F3DSGpuTexture *, float &scaleS, float &scaleT) { scaleS = scaleT = 1.0f; }
 float I_3DSGpuLastDrawingTime() { return 0.0f; }
 void I_3DSGpuShutdown() {}

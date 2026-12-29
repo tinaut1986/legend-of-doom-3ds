@@ -140,6 +140,28 @@ F3DSGpuWorldVertex *I_3DSGpuWorldQueue(F3DSGpuTexture *texture, int count, bool 
 enum class E3DSGpuWorldStyle : uint8_t { Translucent, Add, Stencil };
 F3DSGpuWorldVertex *I_3DSGpuWorldQueueBlended(F3DSGpuTexture *texture, int count,
 	E3DSGpuWorldStyle style, uint8_t alpha);
+// Retained world geometry: walls and flats that keep their vertices from frame to frame. A
+// vertex's Color holds its light level in R and 255 in G for the MAP01 distance fog; the vertex
+// shader (gpu_static_3ds.v.pica) works out the light from the eye set for the frame.
+struct F3DSGpuWorldLight
+{
+	float EyeX, EyeY, DepthX, DepthY;	// the eye and the view's depth axis, in map units
+	float Shade, ShadePerLevel;	// the colormap index before the visibility, by light level
+	float Visibility, MaxVisibility;	// Visibility / depth, MaxVisibility at most, is taken off it
+	float FogStart, FogEnd;
+};
+bool I_3DSGpuStaticReady();
+F3DSGpuWorldVertex *I_3DSGpuStaticVertices();
+// Room for count vertices, as an index into I_3DSGpuStaticVertices; -1 when full (then Reset,
+// which waits for the GPU and frees them all). Written: after filling or changing them; never
+// change vertices the last submitted frame drew.
+int I_3DSGpuStaticAlloc(int count);
+void I_3DSGpuStaticWritten(int first, int count);
+void I_3DSGpuStaticReset();
+void I_3DSGpuWorldSetLight(const F3DSGpuWorldLight &light);
+// Room for count indices into them, a triangle list drawn before the frame's other vertices.
+uint16_t *I_3DSGpuWorldQueueIndexed(F3DSGpuTexture *texture, int count, bool masked);
+
 // The part of a texture's copy the image fills (it is padded to powers of two unless wrapped).
 void I_3DSGpuTextureScale(const F3DSGpuTexture *texture, float &scaleS, float &scaleT);
 // GPU time of the last frame (citro3d's drawing time), in ms.
