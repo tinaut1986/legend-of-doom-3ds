@@ -19,13 +19,14 @@ change (what goes where: the table in `CLAUDE.md`).
   (2026-10-12): almost everything runs on the CPU, it is not known to reach 60 fps
   even on the New 3DS, there is no stereo 3D, and the Old 3DS does not run it.
 
-## Status (2026-10-19)
+## Status (2026-12-29)
 
 Only what no other place records. Bugs: the open GitHub issues. Tasks: the unticked
 boxes below. History: `git log` and the decisions log.
 
-**Release line:** `release/v0.3.2` (renamed from `release/v0.3.1` right after its tag).
-Published: **`v0.3.1`** stable (2026-10-19, on `main`: U5-U7, U9, #28, the weapon order, the updater's notes with
+**Release line:** `release/v0.4.1` (renamed from `release/v0.3.3`, which shipped as `v0.4.0` on the owner's word).
+Published: **`v0.4.0`** stable (2026-12-29, on `main`: the speed work of #31, the crossfade fix, the battery,
+the author credit), **`v0.3.2`** stable (2026-12-03), **`v0.3.1`** stable (2026-10-19, on `main`: U5-U7, U9, #28, the weapon order, the updater's notes with
 the betas on the way), **`v0.3.0`** beta (2026-10-19, the tag workflow; the first with the Old 3DS / 2DS, control
 schemes, the 2DS memory / music / speed work; its release body was edited afterwards: the sprint line
 without `( ) ;`, the downloads line "every Nintendo 3DS / 2DS model"), **`v0.2.4`** stable (`main`),
